@@ -34,8 +34,16 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val seconds: Int
     )
 
+    data class ParsedDate(
+        val day: Int,
+        val monthIndex: Int,
+        val year: Int,
+        val label: String
+    )
+
     private var currentWorkout: WorkoutData? = null
     private var scanDaysPeriod: Int = 2
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -50,21 +58,19 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (LogRepository.inspectorMode) {
-            if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
-                val src = event.source ?: return
-                val rect = Rect()
-                src.getBoundsInScreen(rect)
-                LogRepository.add(
-                    "=== ЭЛЕМЕНТ ===\n" +
-                        "pkg=${event.packageName}\n" +
-                        "id=${src.viewIdResourceName}\n" +
-                        "cls=${src.className}\n" +
-                        "text=${src.text}\n" +
-                        "desc=${src.contentDescription}\n" +
-                        "bounds=$rect"
-                )
-            }
+        if (LogRepository.inspectorMode && event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            val src = event.source ?: return
+            val rect = Rect()
+            src.getBoundsInScreen(rect)
+            LogRepository.add(
+                "=== ЭЛЕМЕНТ ===\n" +
+                    "pkg=${event.packageName}\n" +
+                    "id=${src.viewIdResourceName}\n" +
+                    "cls=${src.className}\n" +
+                    "text=${src.text}\n" +
+                    "desc=${src.contentDescription}\n" +
+                    "bounds=$rect"
+            )
         }
     }
 
@@ -95,13 +101,13 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         LogRepository.add("🛑 Перенос остановлен пользователем")
     }
+
     fun dumpActiveWindowTree() {
         val root = rootInActiveWindow ?: run {
             LogRepository.add("⚠️ Дерево недоступно (rootInActiveWindow == null)")
             return
         }
         val sb = StringBuilder()
-
         fun dump(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 15) return
             val rect = Rect()
@@ -112,38 +118,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 dump(node.getChild(i), depth + 1)
             }
         }
-
         dump(root, 0)
         LogRepository.add("=== ДАМП ДЕРЕВА ===\n$sb")
-    }
-
-    private fun waitForScreenReady(
-        screenName: String,
-        maxAttempts: Int = 12,
-        intervalMs: Long = 600L,
-        stabilizeDelayMs: Long = 500L,
-        predicate: (AccessibilityNodeInfo) -> Boolean,
-        onReady: () -> Unit,
-        onTimeout: () -> Unit
-    ) {
-        fun check(attempt: Int) {
-            if (!isRunning) return
-            val root = rootInActiveWindow
-            if (root != null && predicate(root)) {
-                LogRepository.add("✅ Экран «$screenName» прогружен")
-                handler.postDelayed({
-                    if (isRunning) onReady()
-                }, stabilizeDelayMs)
-                return
-            }
-            if (attempt < maxAttempts) {
-                handler.postDelayed({ check(attempt + 1) }, intervalMs)
-            } else {
-                LogRepository.add("⚠️ Таймаут ожидания экрана «$screenName»")
-                onTimeout()
-            }
-        }
-        check(1)
     }
 
     private fun runNextCycle() {
@@ -154,14 +130,16 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         waitForScreenReady(
             screenName = "Главный экран Samsung Health",
             maxAttempts = 12,
-            intervalMs = 600L,
-            stabilizeDelayMs = 600L,
-            predicate = { root ->
+            check = { root ->
                 root.packageName?.toString() == "com.sec.android.app.shealth" &&
-                    collectAllTexts(root).isNotEmpty()
+                    (findNodeByText(root, "Samsung Health", exact = false) != null ||
+                        findNodeByText(root, "Тренировки", exact = false) != null)
             },
             onReady = { openSamsungActivityTab(0) },
-            onTimeout = { openSamsungActivityTab(0) }
+            onTimeout = {
+                LogRepository.add("❌ Не удалось дождаться загрузки Samsung Health")
+                isRunning = false
+            }
         )
     }
 
@@ -180,6 +158,32 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             isRunning = false
         }
     }
+
+    private fun waitForScreenReady(
+        screenName: String,
+        maxAttempts: Int = 10,
+        intervalMs: Long = 700L,
+        attempt: Int = 0,
+        check: (AccessibilityNodeInfo) -> Boolean,
+        onReady: () -> Unit,
+        onTimeout: () -> Unit
+    ) {
+        if (!isRunning) return
+        val root = rootInActiveWindow
+        if (root != null && check(root)) {
+            onReady()
+            return
+        }
+        if (attempt < maxAttempts) {
+            handler.postDelayed({
+                waitForScreenReady(screenName, maxAttempts, intervalMs, attempt + 1, check, onReady, onTimeout)
+            }, intervalMs)
+        } else {
+            LogRepository.add("⚠️ Таймаут ожидания экрана: $screenName")
+            onTimeout()
+        }
+    }
+
     // ==================== ЭТАП 1: SAMSUNG HEALTH ====================
     private fun openSamsungActivityTab(attempt: Int) {
         if (!isRunning) return
@@ -208,8 +212,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
         if (topActivityNode != null) {
             clickNodeOrParent(topActivityNode)
-            LogRepository.add("📂 Открыта верхняя вкладка Активность (по описанию)")
-            handler.postDelayed({ openWorkoutsCard() }, 1400)
+            LogRepository.add("📂 Открыта верхняя вкладка Активность")
+            handler.postDelayed({ openWorkoutsCard(0) }, 1200)
             return
         }
 
@@ -233,41 +237,45 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             secondIcon.getBoundsInScreen(rect)
             clickNodeOrParent(secondIcon)
             LogRepository.add("📂 Открыта 2-я иконка верхней панели (Активность, x=${rect.centerX()}, y=${rect.centerY()})")
-            handler.postDelayed({ openWorkoutsCard() }, 1400)
+            handler.postDelayed({ openWorkoutsCard(0) }, 1200)
             return
         }
 
         if (attempt < 5) {
             handler.postDelayed({ openSamsungActivityTab(attempt + 1) }, 800)
         } else {
-            LogRepository.add("⚠️ Верхняя панель категорий не найдена, ищу карточку тренировок напрямую")
-            openWorkoutsCard()
+            LogRepository.add("⚠️ Верхняя панель не найдена, ищу карточку тренировок напрямую")
+            openWorkoutsCard(0)
         }
     }
 
-    private fun openWorkoutsCard() {
+    private fun openWorkoutsCard(scrollAttempt: Int) {
         if (!isRunning) return
-        val root = rootInActiveWindow ?: return retry({ openWorkoutsCard() })
+        val root = rootInActiveWindow ?: return retry({ openWorkoutsCard(scrollAttempt) })
         val card = findNodeByText(root, "Тренировки на этой неделе", exact = false)
             ?: findNodeByText(root, "Тренировки", exact = false)
         if (card != null) {
             clickNodeOrParent(card)
-            LogRepository.add("📋 Открываю список тренировок...")
+            LogRepository.add("📋 Нажата карточка «Тренировки»")
             waitForScreenReady(
                 screenName = "Список тренировок Samsung Health",
-                maxAttempts = 12,
-                intervalMs = 600L,
-                stabilizeDelayMs = 600L,
-                predicate = { r ->
+                maxAttempts = 10,
+                check = { r ->
                     findNodeByText(r, "Недели", exact = true) != null ||
                         findAllNodesById(r, "com.sec.android.app.shealth:id/workout_total_view").isNotEmpty()
                 },
                 onReady = { switchToWeeksTabAndScan(0) },
-                onTimeout = { switchToWeeksTabAndScan(0) }
+                onTimeout = {
+                    LogRepository.add("❌ Список тренировок не открылся")
+                    isRunning = false
+                }
             )
-        } else {
+        } else if (scrollAttempt < 5) {
             swipeVertical(0.5f, 0.75f, 0.35f)
-            retry({ openWorkoutsCard() })
+            handler.postDelayed({ openWorkoutsCard(scrollAttempt + 1) }, 900)
+        } else {
+            LogRepository.add("❌ Карточка «Тренировки» не найдена")
+            isRunning = false
         }
     }
 
@@ -278,17 +286,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (weeksTab != null && !weeksTab.isSelected) {
             clickNodeOrParent(weeksTab)
             LogRepository.add("📅 Переключено на вкладку «Недели»")
-            waitForScreenReady(
-                screenName = "Вкладка «Недели»",
-                maxAttempts = 10,
-                intervalMs = 500L,
-                stabilizeDelayMs = 600L,
-                predicate = { r ->
-                    findAllNodesById(r, "com.sec.android.app.shealth:id/workout_total_view").isNotEmpty()
-                },
-                onReady = { switchToWeeksTabAndScan(0) },
-                onTimeout = { switchToWeeksTabAndScan(0) }
-            )
+            handler.postDelayed({ switchToWeeksTabAndScan(0) }, 1200)
             return
         }
         val items = findAllNodesById(root, "com.sec.android.app.shealth:id/workout_total_view")
@@ -310,27 +308,31 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             val (node, workout) = foundUnSynced
             currentWorkout = workout
             LogRepository.add(
-                "🏃 Найдена новая тренировка: ${workout.type}, ${workout.distanceKm} км, " +
+                "🏃 Найдена тренировка: ${workout.type}, ${workout.distanceKm} км, " +
                     "${workout.dateText} ${workout.startTime}, длит. ${formatDuration(workout.hours, workout.minutes, workout.seconds)}"
             )
             clickNodeOrParent(node)
             waitForScreenReady(
                 screenName = "Детали тренировки Samsung Health",
-                maxAttempts = 15,
-                intervalMs = 600L,
-                stabilizeDelayMs = 1200L,
-                predicate = { r ->
-                    val hasShareBtn = findNodeById(r, "com.sec.android.app.shealth:id/exercise_workout_result_share_button") != null ||
+                maxAttempts = 14,
+                intervalMs = 750L,
+                check = { r ->
+                    val hasShare = findNodeById(r, "com.sec.android.app.shealth:id/exercise_workout_result_share_button") != null ||
                         findNodeByDesc(r, "Поделиться") != null
-                    val texts = collectAllTexts(r).joinToString(" ")
-                    val hasLoadedMetrics = texts.contains("км", ignoreCase = true) ||
-                        texts.contains("Темп", ignoreCase = true) ||
-                        texts.contains("Скорость", ignoreCase = true) ||
-                        texts.contains("Калории", ignoreCase = true)
-                    hasShareBtn && hasLoadedMetrics
+                    val texts = collectAllTexts(r)
+                    val hasMetrics = texts.any { it.contains("км", ignoreCase = true) } &&
+                        texts.any { it.contains("мин", ignoreCase = true) || it.contains(":") }
+                    hasShare && hasMetrics
                 },
-                onReady = { clickSamsungShareButton(0) },
-                onTimeout = { clickSamsungShareButton(0) }
+                onReady = {
+                    // Даем карте маршрута и графикам полностью дорисоваться перед нажатием «Поделиться»
+                    LogRepository.add("📊 Детали тренировки загружены, жду стабилизации карты...")
+                    handler.postDelayed({ clickSamsungShareButton(0) }, 1400)
+                },
+                onTimeout = {
+                    LogRepository.add("❌ Экран деталей тренировки не успел прогрузиться")
+                    isRunning = false
+                }
             )
             return
         }
@@ -341,8 +343,9 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
         LogRepository.add("🔽 Листаю список тренировок вниз (попытка ${scrollAttempts + 1})...")
         swipeVertical(0.5f, 0.78f, 0.28f)
-        handler.postDelayed({ switchToWeeksTabAndScan(scrollAttempts + 1) }, 1400)
+        handler.postDelayed({ switchToWeeksTabAndScan(scrollAttempts + 1) }, 1200)
     }
+
     private fun clickSamsungShareButton(attempt: Int) {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ clickSamsungShareButton(attempt) })
@@ -352,19 +355,20 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             clickNodeOrParent(shareBtn)
             LogRepository.add("📤 Нажата кнопка «Поделиться»")
             waitForScreenReady(
-                screenName = "Окно выбора формата экспорта",
+                screenName = "Окно «Поделиться» Samsung Health",
                 maxAttempts = 12,
-                intervalMs = 600L,
-                stabilizeDelayMs = 800L,
-                predicate = { r ->
+                check = { r ->
                     findNodeByText(r, "Карта/график", exact = false) != null ||
                         findNodeByText(r, "Карта", exact = false) != null ||
                         findNodeByText(r, "Отмена", exact = true) != null
                 },
                 onReady = { switchToMapTabWithVerification(0) },
-                onTimeout = { switchToMapTabWithVerification(0) }
+                onTimeout = {
+                    LogRepository.add("❌ Экран «Поделиться» не открылся")
+                    isRunning = false
+                }
             )
-        } else if (attempt < 6) {
+        } else if (attempt < 5) {
             handler.postDelayed({ clickSamsungShareButton(attempt + 1) }, 800)
         } else {
             LogRepository.add("❌ Не найдена кнопка «Поделиться»")
@@ -380,78 +384,60 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (mapTab != null) {
             val isAlreadySelected = mapTab.isSelected || (mapTab.parent?.isSelected == true)
             if (isAlreadySelected) {
-                LogRepository.add("🗺️ Вкладка «Карта/график» выбрана, жду прогрузки карты...")
-                waitForMapPreviewAndSave(0)
+                LogRepository.add("🗺️ Вкладка «Карта/график» открыта, жду рендер превью...")
+                handler.postDelayed({ saveSamsungShareImage() }, 1500)
                 return
             }
-            if (attempt < 5) {
+            if (attempt < 4) {
                 val rect = Rect()
                 mapTab.getBoundsInScreen(rect)
                 clickNodeOrParent(mapTab)
                 if (!rect.isEmpty) {
                     tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
                 }
-                LogRepository.add("🗺️ Нажимаю вкладку «Карта/график» (проверка ${attempt + 1}/5)...")
-                handler.postDelayed({ switchToMapTabWithVerification(attempt + 1) }, 1300)
+                LogRepository.add("🗺️ Переключаю на «Карта/график» (попытка ${attempt + 1}/4)...")
+                handler.postDelayed({ switchToMapTabWithVerification(attempt + 1) }, 1200)
                 return
             }
         } else if (attempt < 3) {
             val dm = resources.displayMetrics
             tapAt(dm.widthPixels * 0.65f, dm.heightPixels * 0.14f)
-            LogRepository.add("🗺️ Тап по области вкладки «Карта/график» (попытка ${attempt + 1})...")
-            handler.postDelayed({ switchToMapTabWithVerification(attempt + 1) }, 1300)
+            handler.postDelayed({ switchToMapTabWithVerification(attempt + 1) }, 1200)
             return
         }
-        LogRepository.add("⚠️ Перехожу к ожиданию и сохранению изображения карты")
-        waitForMapPreviewAndSave(0)
-    }
-
-    private fun waitForMapPreviewAndSave(attempt: Int) {
-        if (!isRunning) return
-        val root = rootInActiveWindow
-        val dm = resources.displayMetrics
-        var hasPreviewImage = false
-        if (root != null) {
-            val allNodes = mutableListOf<AccessibilityNodeInfo>()
-            collectAllNodes(root, allNodes)
-            hasPreviewImage = allNodes.any { node ->
-                val r = Rect()
-                node.getBoundsInScreen(r)
-                val cls = node.className?.toString() ?: ""
-                (cls.contains("ImageView") || cls.contains("ViewGroup")) &&
-                    r.width() > dm.widthPixels * 0.45 &&
-                    r.height() > dm.heightPixels * 0.25 &&
-                    r.top > dm.heightPixels * 0.15
-            }
-        }
-        if (hasPreviewImage || attempt >= 4) {
-            handler.postDelayed({ saveSamsungShareImage() }, 1200)
-        } else {
-            LogRepository.add("⏳ Ожидание отрисовки превью карты (${attempt + 1}/4)...")
-            handler.postDelayed({ waitForMapPreviewAndSave(attempt + 1) }, 800)
-        }
+        LogRepository.add("⚠️ Перехожу к сохранению изображения карты")
+        handler.postDelayed({ saveSamsungShareImage() }, 1000)
     }
 
     private fun saveSamsungShareImage() {
         if (!isRunning) return
         val root = rootInActiveWindow
-        val cancelNode = root?.let { findNodeByText(it, "Отмена", exact = true) }
-        val dm = resources.displayMetrics
-        if (cancelNode != null) {
-            val rect = Rect()
-            cancelNode.getBoundsInScreen(rect)
-            val saveX = dm.widthPixels * 0.50f
-            val saveY = rect.centerY().toFloat()
-            LogRepository.add("💾 Нажимаю «Сохранить» на панели (x=${saveX.toInt()}, y=${saveY.toInt()})")
-            tapAt(saveX, saveY)
-        } else {
-            val saveX = dm.widthPixels * 0.50f
-            val saveY = dm.heightPixels * 0.91f
-            LogRepository.add("💾 Резервный тап «Сохранить» (x=${saveX.toInt()}, y=${saveY.toInt()})")
-            tapAt(saveX, saveY)
+        val saveBtn = root?.let {
+            findNodeByText(it, "Сохранить", exact = true) ?: findNodeByDesc(it, "Сохранить")
         }
-        handler.postDelayed({ startSimplaEntry() }, 2400)
+        if (saveBtn != null) {
+            clickNodeOrParent(saveBtn)
+            LogRepository.add("💾 Нажата кнопка «Сохранить»")
+        } else {
+            val cancelNode = root?.let { findNodeByText(it, "Отмена", exact = true) }
+            val dm = resources.displayMetrics
+            if (cancelNode != null) {
+                val rect = Rect()
+                cancelNode.getBoundsInScreen(rect)
+                val saveX = dm.widthPixels * 0.50f
+                val saveY = rect.centerY().toFloat()
+                LogRepository.add("💾 Нажимаю «Сохранить» на панели (x=${saveX.toInt()}, y=${saveY.toInt()})")
+                tapAt(saveX, saveY)
+            } else {
+                val saveX = dm.widthPixels * 0.50f
+                val saveY = dm.heightPixels * 0.91f
+                LogRepository.add("💾 Резервный тап «Сохранить» (x=${saveX.toInt()}, y=${saveY.toInt()})")
+                tapAt(saveX, saveY)
+            }
+        }
+        handler.postDelayed({ startSimplaEntry() }, 2200)
     }
+
     // ==================== ЭТАП 2: SIMPLA (СОЗДАНИЕ ЗАПИСИ) ====================
     private fun startSimplaEntry() {
         if (!isRunning) return
@@ -459,17 +445,18 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         launchAppClean("com.simplerun.app")
         waitForScreenReady(
             screenName = "Главный экран Simpla",
-            maxAttempts = 14,
-            intervalMs = 600L,
-            stabilizeDelayMs = 600L,
-            predicate = { root ->
+            maxAttempts = 12,
+            check = { root ->
                 root.packageName?.toString() == "com.simplerun.app" &&
                     (findNodeById(root, "com.simplerun.app:id/main_my_day_events") != null ||
-                        findNodeByText(root, "Мой день", exact = true) != null ||
-                        findNodeById(root, "com.simplerun.app:id/addEvent") != null)
+                        findNodeById(root, "com.simplerun.app:id/addEvent") != null ||
+                        findNodeByText(root, "Мой день", exact = true) != null)
             },
             onReady = { openSimplaMyDay(0) },
-            onTimeout = { openSimplaMyDay(0) }
+            onTimeout = {
+                LogRepository.add("❌ Не удалось дождаться загрузки Simpla")
+                isRunning = false
+            }
         )
     }
 
@@ -481,9 +468,15 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (myDay != null) {
             clickNodeOrParent(myDay)
             LogRepository.add("📅 Открыта вкладка «Мой день»")
-            handler.postDelayed({ clickSimplaAddPlus(0) }, 1100)
-        } else if (attempt < 5) {
-            handler.postDelayed({ openSimplaMyDay(attempt + 1) }, 800)
+            waitForScreenReady(
+                screenName = "Вкладка «Мой день»",
+                maxAttempts = 8,
+                check = { r -> findNodeById(r, "com.simplerun.app:id/addEvent") != null },
+                onReady = { clickSimplaAddPlus(0) },
+                onTimeout = { clickSimplaAddPlus(0) }
+            )
+        } else if (attempt < 4) {
+            handler.postDelayed({ openSimplaMyDay(attempt + 1) }, 700)
         } else {
             clickSimplaAddPlus(0)
         }
@@ -497,19 +490,20 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             clickNodeOrParent(plusBtn)
             LogRepository.add("➕ Нажата кнопка +")
             waitForScreenReady(
-                screenName = "Меню добавления тренировки Simpla",
-                maxAttempts = 10,
-                intervalMs = 500L,
-                stabilizeDelayMs = 400L,
-                predicate = { r ->
+                screenName = "Меню добавления тренировки",
+                maxAttempts = 8,
+                check = { r ->
                     findNodeById(r, "com.simplerun.app:id/chAddCompleted") != null ||
                         findNodeByText(r, "Добавить выполненную", exact = false) != null
                 },
                 onReady = { clickSimplaAddCompleted(0) },
-                onTimeout = { clickSimplaAddCompleted(0) }
+                onTimeout = {
+                    LogRepository.add("❌ Меню выбора действия в Simpla не открылось")
+                    isRunning = false
+                }
             )
         } else if (attempt < 5) {
-            handler.postDelayed({ clickSimplaAddPlus(attempt + 1) }, 800)
+            handler.postDelayed({ clickSimplaAddPlus(attempt + 1) }, 700)
         } else {
             LogRepository.add("❌ Не найдена кнопка + в Simpla")
             isRunning = false
@@ -525,20 +519,20 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             clickNodeOrParent(completedBtn)
             LogRepository.add("✍️ Выбрано «Добавить выполненную»")
             waitForScreenReady(
-                screenName = "Форма тренировки Simpla",
-                maxAttempts = 12,
-                intervalMs = 500L,
-                stabilizeDelayMs = 500L,
-                predicate = { r ->
+                screenName = "Форма новой тренировки Simpla",
+                maxAttempts = 10,
+                check = { r ->
                     findNodeById(r, "com.simplerun.app:id/llTrainingTime") != null ||
-                        findNodeById(r, "com.simplerun.app:id/llTrainingDuration") != null ||
-                        findNodeByText(r, "Длительность", exact = false) != null
+                        findNodeById(r, "com.simplerun.app:id/llTrainingDuration") != null
                 },
                 onReady = { checkAndSetSimplaDate() },
-                onTimeout = { checkAndSetSimplaDate() }
+                onTimeout = {
+                    LogRepository.add("❌ Форма новой тренировки в Simpla не загрузилась")
+                    isRunning = false
+                }
             )
         } else if (attempt < 5) {
-            handler.postDelayed({ clickSimplaAddCompleted(attempt + 1) }, 800)
+            handler.postDelayed({ clickSimplaAddCompleted(attempt + 1) }, 700)
         } else {
             LogRepository.add("❌ Не найдена кнопка «Добавить выполненную»")
             isRunning = false
@@ -563,7 +557,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (dateRow != null) {
             clickNodeOrParent(dateRow)
             LogRepository.add("📆 Открываю календарь для выбора числа ${workout.dayOfMonth}")
-            handler.postDelayed({ selectDayInSimplaCalendar(0) }, 1200)
+            handler.postDelayed({ selectDayInSimplaCalendar(0) }, 1000)
         } else {
             openSimplaTimePicker()
         }
@@ -584,7 +578,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             if (prevBtn != null) {
                 clickNodeOrParent(prevBtn)
                 LogRepository.add("◀️ Листаю месяц назад в календаре")
-                handler.postDelayed({ selectDayInSimplaCalendar(monthBackAttempts + 1) }, 900)
+                handler.postDelayed({ selectDayInSimplaCalendar(monthBackAttempts + 1) }, 800)
                 return
             }
         }
@@ -595,12 +589,12 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 val okBtn = rootInActiveWindow?.let { findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true) }
                 if (okBtn != null) clickNodeOrParent(okBtn)
                 LogRepository.add("✅ Выбрана дата: ${workout.dayOfMonth}")
-                handler.postDelayed({ openSimplaTimePicker() }, 1000)
-            }, 700)
+                handler.postDelayed({ openSimplaTimePicker() }, 900)
+            }, 600)
         } else {
             val okBtn = findNodeByText(root, "OK", exact = true) ?: findNodeByText(root, "ОК", exact = true)
             if (okBtn != null) clickNodeOrParent(okBtn)
-            handler.postDelayed({ openSimplaTimePicker() }, 1000)
+            handler.postDelayed({ openSimplaTimePicker() }, 900)
         }
     }
 
@@ -612,7 +606,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (timeRow != null) {
             clickNodeOrParent(timeRow)
             LogRepository.add("⏰ Открыт выбор времени старта")
-            handler.postDelayed({ fillSimplaStartTime() }, 1200)
+            handler.postDelayed({ fillSimplaStartTime() }, 1000)
         } else {
             LogRepository.add("❌ Не найдено поле времени старта")
             isRunning = false
@@ -626,7 +620,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val toggleBtn = findNodeById(root, "android:id/toggle_mode")
         if (toggleBtn != null) {
             clickNodeOrParent(toggleBtn)
-            handler.postDelayed({ enterStartTimeInInputs(workout.startTime) }, 900)
+            handler.postDelayed({ enterStartTimeInInputs(workout.startTime) }, 800)
         } else {
             enterStartTimeInInputs(workout.startTime)
         }
@@ -646,15 +640,16 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             handler.postDelayed({
                 val okBtn = rootInActiveWindow?.let { findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true) }
                 if (okBtn != null) clickNodeOrParent(okBtn)
-                handler.postDelayed({ openSimplaDurationPicker() }, 1000)
+                handler.postDelayed({ openSimplaDurationPicker() }, 900)
             }, 600)
         } else {
             LogRepository.add("⚠️ Поля ввода времени не найдены, перехожу к длительности")
             val okBtn = findNodeByText(root, "OK", exact = true) ?: findNodeByText(root, "ОК", exact = true)
             if (okBtn != null) clickNodeOrParent(okBtn)
-            handler.postDelayed({ openSimplaDurationPicker() }, 1000)
+            handler.postDelayed({ openSimplaDurationPicker() }, 900)
         }
     }
+
     private fun openSimplaDurationPicker() {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openSimplaDurationPicker() })
@@ -665,12 +660,13 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             LogRepository.add("⏱️ Открыт выбор длительности")
             waitForScreenReady(
                 screenName = "Диалог длительности (барабаны)",
-                maxAttempts = 10,
-                intervalMs = 500L,
-                stabilizeDelayMs = 400L,
-                predicate = { r -> findAllNodesByClass(r, "android.widget.NumberPicker").size >= 3 },
-                onReady = { setDurationPickersPrecisely() },
-                onTimeout = { setDurationPickersPrecisely() }
+                maxAttempts = 8,
+                check = { r -> findAllNodesByClass(r, "android.widget.NumberPicker").size >= 3 },
+                onReady = { configureDurationPickers() },
+                onTimeout = {
+                    LogRepository.add("❌ Барабаны длительности не открылись")
+                    isRunning = false
+                }
             )
         } else {
             LogRepository.add("❌ Не найдено поле длительности")
@@ -678,13 +674,17 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun setDurationPickersPrecisely() {
+    private fun configureDurationPickers() {
         if (!isRunning) return
         val workout = currentWorkout ?: return
-        val root = rootInActiveWindow ?: return retry({ setDurationPickersPrecisely() })
-        val pickers = findAllNodesByClass(root, "android.widget.NumberPicker")
+        val root = rootInActiveWindow ?: return retry({ configureDurationPickers() })
+        val pickers = findAllNodesByClass(root, "android.widget.NumberPicker").sortedBy { node ->
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            r.left
+        }
         if (pickers.size >= 3) {
-            LogRepository.add("🎯 Выставляю точную длительность: ${workout.hours}ч ${workout.minutes}м ${workout.seconds}с")
+            LogRepository.add("🎡 Устанавливаю точную длительность: ${workout.hours}ч ${workout.minutes}м ${workout.seconds}с")
             setPickerToExactValue(pickers[0], workout.hours, "Часы") {
                 setPickerToExactValue(pickers[1], workout.minutes, "Минуты") {
                     setPickerToExactValue(pickers[2], workout.seconds, "Секунды") {
@@ -693,8 +693,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                                 findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true)
                             }
                             if (okBtn != null) clickNodeOrParent(okBtn)
-                            LogRepository.add("✅ Длительность подтверждена (${workout.hours}ч ${workout.minutes}м ${workout.seconds}с)")
-                            handler.postDelayed({ openSimplaDistanceInput() }, 1000)
+                            LogRepository.add("✅ Точная длительность подтверждена")
+                            handler.postDelayed({ openSimplaDistanceInput() }, 900)
                         }, 500)
                     }
                 }
@@ -705,98 +705,105 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun readCenterPickerValue(picker: AccessibilityNodeInfo): Int? {
+    private fun readPickerCenterValue(picker: AccessibilityNodeInfo): Int? {
         picker.refresh()
         val pickerRect = Rect()
         picker.getBoundsInScreen(pickerRect)
-        val pickerCenterY = pickerRect.centerY()
+        val centerY = pickerRect.centerY()
 
-        var bestValue: Int? = null
+        val allChildren = mutableListOf<AccessibilityNodeInfo>()
+        collectAllNodes(picker, allChildren)
+
+        var bestNum: Int? = null
         var bestDistance = Int.MAX_VALUE
 
-        val children = mutableListOf<AccessibilityNodeInfo>()
-        collectAllNodes(picker, children)
-        for (node in children) {
-            val txt = node.text?.toString()?.trim() ?: continue
+        for (child in allChildren) {
+            val txt = child.text?.toString()?.trim() ?: continue
             val num = txt.toIntOrNull() ?: continue
-            val r = Rect()
-            node.getBoundsInScreen(r)
-            if (r.isEmpty) continue
-            val dist = abs(r.centerY() - pickerCenterY)
+            val childRect = Rect()
+            child.getBoundsInScreen(childRect)
+            if (childRect.isEmpty) continue
+
+            val dist = abs(childRect.centerY() - centerY)
             if (dist < bestDistance) {
                 bestDistance = dist
-                bestValue = num
+                bestNum = num
             }
         }
-        return bestValue
+        return bestNum
     }
 
-    private fun tryDirectEditPickerValue(picker: AccessibilityNodeInfo, target: Int, label: String): Boolean {
+    private fun tryDirectInputToPicker(picker: AccessibilityNodeInfo, targetValue: Int): Boolean {
         picker.refresh()
-        val editNode = findNodeByClass(picker, "android.widget.EditText") ?: return false
-        val formatted = String.format(Locale.US, "%02d", target)
-        editNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        val args = Bundle()
-        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, formatted)
-        val setOk = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        if (!setOk) return false
-        picker.refresh()
-        val verify = readCenterPickerValue(picker)
-        if (verify == target) {
-            LogRepository.add("⌨️ $label установлены прямым вводом: $formatted")
-            return true
+        val edit = findNodeByClass(picker, "android.widget.EditText") ?: return false
+        if (!edit.isEditable) return false
+
+        val formatted = String.format(Locale.US, "%02d", targetValue)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, formatted)
+        }
+        val ok = edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (ok) {
+            edit.refresh()
+            val check = edit.text?.toString()?.trim()?.toIntOrNull()
+            if (check == targetValue) return true
         }
         return false
     }
 
     private fun setPickerToExactValue(
         picker: AccessibilityNodeInfo,
-        target: Int,
+        targetValue: Int,
         label: String,
         onComplete: () -> Unit
     ) {
         if (!isRunning) return
 
-        // 1. Сначала пробуем прямой ввод текста в центральное поле EditText барабана
-        if (tryDirectEditPickerValue(picker, target, label)) {
-            handler.postDelayed(onComplete, 250)
+        // Попытка №1: прямой текстовый ввод в EditText барабана без прокрутки
+        if (tryDirectInputToPicker(picker, targetValue)) {
+            LogRepository.add("⌨️ $label установлены напрямую: $targetValue")
+            handler.postDelayed(onComplete, 200)
             return
         }
 
-        // 2. Пошаговая прокрутка с контролем центрального значения после каждого шага (без инерционных проскоков)
-        fun adjustStep(attempt: Int) {
+        // Попытка №2: пошаговая прокрутка с проверкой центрального элемента после каждого шага
+        var stepGuard = 0
+        fun adjustStep() {
             if (!isRunning) return
-            val current = readCenterPickerValue(picker)
-            if (current == target) {
-                LogRepository.add("✔️ $label точно установлены: $target")
-                handler.postDelayed(onComplete, 220)
-                return
-            }
-            if (attempt >= 70) {
-                LogRepository.add("⚠️ Достигнут лимит шагов для '$label' (текущее=$current, цель=$target)")
+            val actual = readPickerCenterValue(picker)
+            if (actual == targetValue) {
+                LogRepository.add("🎯 $label: зафиксировано точное значение $actual")
                 handler.postDelayed(onComplete, 220)
                 return
             }
 
-            if (current == null) {
-                if (attempt < target) {
+            if (stepGuard >= 75) {
+                LogRepository.add("⚠️ $label: достигнут лимит шагов (текущее=$actual, цель=$targetValue)")
+                onComplete()
+                return
+            }
+            stepGuard++
+
+            if (actual == null) {
+                if (stepGuard <= targetValue) {
                     picker.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-                    handler.postDelayed({ adjustStep(attempt + 1) }, 260)
+                    handler.postDelayed({ adjustStep() }, 240)
                 } else {
-                    handler.postDelayed(onComplete, 220)
+                    onComplete()
                 }
                 return
             }
 
-            if (current < target) {
+            if (actual < targetValue) {
                 picker.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             } else {
                 picker.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
             }
-            handler.postDelayed({ adjustStep(attempt + 1) }, 260)
+            // Ждем полного завершения анимации колеса перед повторным чтением центра
+            handler.postDelayed({ adjustStep() }, 270)
         }
 
-        adjustStep(0)
+        adjustStep()
     }
 
     private fun openSimplaDistanceInput() {
@@ -813,7 +820,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (targetField != null) {
             clickNodeOrParent(targetField)
             LogRepository.add("📏 Открыт ввод дистанции")
-            handler.postDelayed({ fillSimplaDistance() }, 1000)
+            handler.postDelayed({ fillSimplaDistance() }, 900)
         } else {
             LogRepository.add("❌ Не найдено поле дистанции")
             isRunning = false
@@ -834,7 +841,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                     findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true)
                 }
                 if (okBtn != null) clickNodeOrParent(okBtn)
-                handler.postDelayed({ saveSimplaInitialCard() }, 1000)
+                handler.postDelayed({ saveSimplaInitialCard() }, 900)
             }, 600)
         } else {
             LogRepository.add("❌ Не найдено поле ввода дистанции")
@@ -849,13 +856,14 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             ?: findNodeByText(root, "СОХРАНИТЬ", exact = false)
         if (saveBtn != null) {
             clickNodeOrParent(saveBtn)
-            LogRepository.add("💾 Карточка тренировки сохранена, жду возврата в ленту...")
+            LogRepository.add("💾 Карточка тренировки сохранена, жду возврат в ленту...")
             waitForScreenReady(
                 screenName = "Лента тренировок Simpla",
-                maxAttempts = 14,
-                intervalMs = 600L,
-                stabilizeDelayMs = 800L,
-                predicate = { r -> findAllNodesById(r, "com.simplerun.app:id/btnMore").isNotEmpty() },
+                maxAttempts = 12,
+                check = { r ->
+                    findAllNodesById(r, "com.simplerun.app:id/btnMore").isNotEmpty() ||
+                        findNodeById(r, "com.simplerun.app:id/addEvent") != null
+                },
                 onReady = { selectWorkoutDayInSimplaFeed() },
                 onTimeout = { selectWorkoutDayInSimplaFeed() }
             )
@@ -864,6 +872,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             isRunning = false
         }
     }
+
     // ==================== ЭТАП 3: ПРИКРЕПЛЕНИЕ СКРИНШОТА КАРТЫ ====================
     private fun selectWorkoutDayInSimplaFeed() {
         if (!isRunning) return
@@ -897,6 +906,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (!isRunning) return
         val workout = currentWorkout ?: return
         val root = rootInActiveWindow ?: return retry({ findExactCardAndOpenMenu(scrollAttempts) })
+
         val roundedDist = String.format(Locale.US, "%.1f", (workout.distanceKm * 10.0).roundToInt() / 10.0)
         val roundedDistComma = roundedDist.replace('.', ',')
         val exactDist = String.format(Locale.US, "%.2f", workout.distanceKm)
@@ -912,46 +922,50 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             durationVariants.add(formatDuration(h, m, sec))
         }
 
-        val moreButtons = findAllNodesById(root, "com.simplerun.app:id/btnMore")
-        var fallbackByDistanceAndStart: AccessibilityNodeInfo? = null
-        var fallbackByDistanceOnly: AccessibilityNodeInfo? = null
+        val moreButtons = findAllNodesById(root, "com.simplerun.app:id/btnMore").sortedBy { btn ->
+            val r = Rect()
+            btn.getBoundsInScreen(r)
+            r.top
+        }
 
+        // 1. Приоритет: точное совпадение дистанции и длительности
         for (btn in moreButtons) {
-            var cardRoot: AccessibilityNodeInfo? = btn.parent
-            var depth = 0
-            while (cardRoot != null && depth < 6) {
-                val texts = collectAllTexts(cardRoot)
-                val joined = texts.joinToString(" | ")
-                val hasDuration = durationVariants.any { joined.contains(it) }
-                val hasDistance = joined.contains(roundedDist) ||
-                    joined.contains(roundedDistComma) ||
-                    joined.contains(exactDist) ||
-                    joined.contains(exactDistComma)
-                val hasStartTime = joined.contains(workout.startTime)
-
-                if (hasDuration && hasDistance) {
-                    LogRepository.add("🎯 Найдена нужная карточка ($roundedDist км, ${formatDuration(workout.hours, workout.minutes, workout.seconds)})")
-                    clickNodeOrParent(btn)
-                    handler.postDelayed({ clickEditInPopupMenu(0) }, 1100)
-                    return
-                }
-                if (hasDistance && hasStartTime && fallbackByDistanceAndStart == null) {
-                    fallbackByDistanceAndStart = btn
-                }
-                if (hasDistance && fallbackByDistanceOnly == null) {
-                    fallbackByDistanceOnly = btn
-                }
-                cardRoot = cardRoot.parent
-                depth++
+            val joined = extractCardSummary(btn)
+            val hasDuration = durationVariants.any { joined.contains(it) }
+            val hasDistance = joined.contains(roundedDist) || joined.contains(roundedDistComma) ||
+                joined.contains(exactDist) || joined.contains(exactDistComma)
+            if (hasDuration && hasDistance) {
+                LogRepository.add("🎯 Найдена карточка по дистанции и длительности ($roundedDist км, ${formatDuration(workout.hours, workout.minutes, workout.seconds)})")
+                openCardEditMenu(btn)
+                return
             }
         }
 
-        val fallbackBtn = fallbackByDistanceAndStart ?: fallbackByDistanceOnly
-        if (fallbackBtn != null) {
-            LogRepository.add("🎯 Найдена карточка по дистанции ($roundedDist км) и времени старта (${workout.startTime})")
-            clickNodeOrParent(fallbackBtn)
-            handler.postDelayed({ clickEditInPopupMenu(0) }, 1100)
-            return
+        // 2. Резерв: совпадение дистанции и времени старта (если длительность отображается иначе)
+        for (btn in moreButtons) {
+            val joined = extractCardSummary(btn)
+            val hasDistance = joined.contains(roundedDist) || joined.contains(roundedDistComma) ||
+                joined.contains(exactDist) || joined.contains(exactDistComma)
+            val hasStartTime = joined.contains(workout.startTime)
+            if (hasDistance && hasStartTime) {
+                LogRepository.add("🎯 Найдена карточка по дистанции и времени старта ($roundedDist км, ${workout.startTime})")
+                openCardEditMenu(btn)
+                return
+            }
+        }
+
+        // 3. Резерв на последней попытке: если в выбранном дне всего одна новая карточка с нужной дистанцией
+        if (scrollAttempts >= 3) {
+            val distMatchBtn = moreButtons.firstOrNull { btn ->
+                val joined = extractCardSummary(btn)
+                joined.contains(roundedDist) || joined.contains(roundedDistComma) ||
+                    joined.contains(exactDist) || joined.contains(exactDistComma)
+            }
+            if (distMatchBtn != null) {
+                LogRepository.add("🎯 Найдена карточка по совпадению дистанции ($roundedDist км)")
+                openCardEditMenu(distMatchBtn)
+                return
+            }
         }
 
         if (scrollAttempts < 5) {
@@ -962,11 +976,44 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             } else {
                 swipeVertical(0.5f, 0.78f, 0.35f)
             }
-            handler.postDelayed({ findExactCardAndOpenMenu(scrollAttempts + 1) }, 1300)
+            handler.postDelayed({ findExactCardAndOpenMenu(scrollAttempts + 1) }, 1200)
         } else {
             LogRepository.add("❌ Карточка тренировки не найдена в ленте Simpla")
             isRunning = false
         }
+    }
+
+    private fun extractCardSummary(btnMore: AccessibilityNodeInfo): String {
+        var cardRoot: AccessibilityNodeInfo? = btnMore.parent
+        var depth = 0
+        while (cardRoot != null && depth < 5) {
+            val texts = collectAllTexts(cardRoot)
+            if (texts.size >= 2) {
+                return texts.joinToString(" | ")
+            }
+            cardRoot = cardRoot.parent
+            depth++
+        }
+        return ""
+    }
+
+    private fun openCardEditMenu(btnMore: AccessibilityNodeInfo) {
+        clickNodeOrParent(btnMore)
+        waitForScreenReady(
+            screenName = "Контекстное меню карточки",
+            maxAttempts = 8,
+            intervalMs = 500L,
+            check = {
+                val allRoots = windows.mapNotNull { w -> w.root }.toMutableList()
+                rootInActiveWindow?.let { r -> allRoots.add(r) }
+                allRoots.any { r -> findNodeByText(r, "Редактировать", exact = false) != null }
+            },
+            onReady = { clickEditInPopupMenu(0) },
+            onTimeout = {
+                LogRepository.add("❌ Меню «Редактировать» не открылось")
+                isRunning = false
+            }
+        )
     }
 
     private fun clickEditInPopupMenu(attempt: Int) {
@@ -979,27 +1026,29 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 clickNodeOrParent(editBtn)
                 LogRepository.add("✏️ Нажато «Редактировать»")
                 waitForScreenReady(
-                    screenName = "Редактирование тренировки Simpla",
-                    maxAttempts = 12,
-                    intervalMs = 500L,
-                    stabilizeDelayMs = 600L,
-                    predicate = { root ->
+                    screenName = "Экран редактирования тренировки",
+                    maxAttempts = 10,
+                    check = { root ->
                         findNodeById(root, "com.simplerun.app:id/cvTrainingImage") != null ||
                             findNodeByText(root, "Добавить фото", exact = false) != null
                     },
                     onReady = { clickAddPhotoCard(0) },
-                    onTimeout = { clickAddPhotoCard(0) }
+                    onTimeout = {
+                        LogRepository.add("❌ Экран редактирования не открылся")
+                        isRunning = false
+                    }
                 )
                 return
             }
         }
         if (attempt < 4) {
-            handler.postDelayed({ clickEditInPopupMenu(attempt + 1) }, 700)
+            handler.postDelayed({ clickEditInPopupMenu(attempt + 1) }, 600)
         } else {
             LogRepository.add("❌ Пункт «Редактировать» не найден")
             isRunning = false
         }
     }
+
     private fun clickAddPhotoCard(attempt: Int) {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ clickAddPhotoCard(attempt) })
@@ -1008,9 +1057,20 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (photoBtn != null) {
             clickNodeOrParent(photoBtn)
             LogRepository.add("🖼️ Нажато «Добавить фото»")
-            handler.postDelayed({ clickGallerySource(0) }, 1200)
+            waitForScreenReady(
+                screenName = "Выбор источника фото",
+                maxAttempts = 8,
+                intervalMs = 500L,
+                check = {
+                    val allRoots = windows.mapNotNull { w -> w.root }.toMutableList()
+                    rootInActiveWindow?.let { r -> allRoots.add(r) }
+                    allRoots.any { r -> findNodeByText(r, "Галерея", exact = false) != null }
+                },
+                onReady = { clickGallerySource(0) },
+                onTimeout = { clickGallerySource(0) }
+            )
         } else if (attempt < 4) {
-            handler.postDelayed({ clickAddPhotoCard(attempt + 1) }, 800)
+            handler.postDelayed({ clickAddPhotoCard(attempt + 1) }, 700)
         } else {
             LogRepository.add("❌ Кнопка «Добавить фото» не найдена")
             isRunning = false
@@ -1026,29 +1086,14 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             if (galleryBtn != null) {
                 clickNodeOrParent(galleryBtn)
                 LogRepository.add("📁 Выбрана «Галерея»")
-                waitForScreenReady(
-                    screenName = "Системная галерея",
-                    maxAttempts = 12,
-                    intervalMs = 600L,
-                    stabilizeDelayMs = 900L,
-                    predicate = { root ->
-                        root.packageName?.toString() != "com.simplerun.app" ||
-                            collectAllTexts(root).any {
-                                it.contains("Недавние", ignoreCase = true) ||
-                                    it.contains("Фото", ignoreCase = true) ||
-                                    it.contains("Галерея", ignoreCase = true)
-                            }
-                    },
-                    onReady = { selectFirstGalleryImage(0) },
-                    onTimeout = { selectFirstGalleryImage(0) }
-                )
+                handler.postDelayed({ selectFirstGalleryImage(0) }, 1600)
                 return
             }
         }
         if (attempt < 4) {
-            handler.postDelayed({ clickGallerySource(attempt + 1) }, 700)
+            handler.postDelayed({ clickGallerySource(attempt + 1) }, 600)
         } else {
-            LogRepository.add("❌ Пункт «Галерея» не найдена")
+            LogRepository.add("❌ Пункт «Галерея» не найден")
             isRunning = false
         }
     }
@@ -1088,14 +1133,18 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             clickNodeOrParent(candidateNode)
             tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
             LogRepository.add("🖼️ Выбрана первая карта маршрута в галерее (x=${rect.centerX()}, y=${rect.centerY()})")
-            handler.postDelayed({ confirmGallerySelection(0) }, 1400)
+            handler.postDelayed({ confirmGallerySelection(0) }, 1300)
+            return
+        }
+        if (attempt < 2) {
+            handler.postDelayed({ selectFirstGalleryImage(attempt + 1) }, 800)
             return
         }
         val tapX = dm.widthPixels * 0.165f
         val tapY = dm.heightPixels * 0.44f
         LogRepository.add("🖼️ Тап по первой плитке галереи (x=${tapX.toInt()}, y=${tapY.toInt()})")
         tapAt(tapX, tapY)
-        handler.postDelayed({ confirmGallerySelection(0) }, 1400)
+        handler.postDelayed({ confirmGallerySelection(0) }, 1300)
     }
 
     private fun confirmGallerySelection(attempt: Int) {
@@ -1111,13 +1160,13 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                     if (txt.contains("Добавление фото", ignoreCase = true)) continue
                     clickNodeOrParent(n)
                     LogRepository.add("✅ Нажато «$txt» в галерее")
-                    handler.postDelayed({ saveSimplaFinalWithPhoto(0) }, 1500)
+                    handler.postDelayed({ saveSimplaFinalWithPhoto(0) }, 1400)
                     return
                 }
             }
         }
         if (attempt < 2) {
-            handler.postDelayed({ confirmGallerySelection(attempt + 1) }, 900)
+            handler.postDelayed({ confirmGallerySelection(attempt + 1) }, 800)
         } else {
             LogRepository.add("ℹ️ Кнопка «Готово» не потребовалась, перехожу к сохранению")
             saveSimplaFinalWithPhoto(0)
@@ -1136,13 +1185,14 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 LogRepository.add("🎉 Тренировка с картой успешно перенесена! (${workout.dateText} ${workout.startTime})")
             }
             handler.postDelayed({ runNextCycle() }, 2500)
-        } else if (attempt < 5) {
+        } else if (attempt < 4) {
             handler.postDelayed({ saveSimplaFinalWithPhoto(attempt + 1) }, 800)
         } else {
             LogRepository.add("❌ Не найдена финальная кнопка СОХРАНИТЬ")
             isRunning = false
         }
     }
+
     // ==================== ПАРСИНГ И ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ====================
     private fun parseSamsungWorkoutDescription(desc: String): WorkoutData? {
         val distRegex = Regex("""(\d+[.,]\d+)\s*км""", RegexOption.IGNORE_CASE)
@@ -1153,21 +1203,21 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val startTime = String.format(Locale.US, "%02d:%02d", timeMatch.groupValues[1].toInt(), timeMatch.groupValues[2].toInt())
         val (hours, minutes, seconds) = parseDurationRussian(desc)
         if (hours == 0 && minutes == 0 && seconds == 0) return null
-        val (day, monthIdx, year, dateLabel) = parseRussianDateFromSamsung(desc)
+        val parsedDate = parseRussianDateFromSamsung(desc)
         val type = when {
             desc.contains("Бег", ignoreCase = true) -> "Бег"
             desc.contains("Велосипед", ignoreCase = true) -> "Велосипед"
             else -> "Ходьба"
         }
-        val uniqueId = "${year}-${monthIdx + 1}-${day}_${startTime}_${String.format(Locale.US, "%.2f", distanceKm)}"
+        val uniqueId = "${parsedDate.year}-${parsedDate.monthIndex + 1}-${parsedDate.day}_${startTime}_${String.format(Locale.US, "%.2f", distanceKm)}"
         return WorkoutData(
             id = uniqueId,
             type = type,
             distanceKm = distanceKm,
-            dateText = dateLabel,
-            dayOfMonth = day,
-            monthIndex = monthIdx,
-            year = year,
+            dateText = parsedDate.label,
+            dayOfMonth = parsedDate.day,
+            monthIndex = parsedDate.monthIndex,
+            year = parsedDate.year,
             startTime = startTime,
             hours = hours,
             minutes = minutes,
@@ -1185,14 +1235,14 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         return Triple(h, m, s)
     }
 
-    private fun parseRussianDateFromSamsung(desc: String): Quadruple<Int, Int, Int, String> {
+    private fun parseRussianDateFromSamsung(desc: String): ParsedDate {
         val cal = Calendar.getInstance()
         if (desc.contains("Сегодня", ignoreCase = true)) {
-            return Quadruple(cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH), cal.get(Calendar.YEAR), "Сегодня")
+            return ParsedDate(cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH), cal.get(Calendar.YEAR), "Сегодня")
         }
         if (desc.contains("Вчера", ignoreCase = true)) {
             cal.add(Calendar.DAY_OF_YEAR, -1)
-            return Quadruple(cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH), cal.get(Calendar.YEAR), "Вчера")
+            return ParsedDate(cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH), cal.get(Calendar.YEAR), "Вчера")
         }
         val months = mapOf(
             "янв" to 0, "фев" to 1, "мар" to 2, "апр" to 3,
@@ -1209,9 +1259,9 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             if (monthIdx > cal.get(Calendar.MONTH) + 1) {
                 year -= 1
             }
-            return Quadruple(day, monthIdx, year, "$day ${match.groupValues[2]}")
+            return ParsedDate(day, monthIdx, year, "$day ${match.groupValues[2]}")
         }
-        return Quadruple(cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH), cal.get(Calendar.YEAR), "Сегодня")
+        return ParsedDate(cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH), cal.get(Calendar.YEAR), "Сегодня")
     }
 
     private fun isWithinPeriod(workout: WorkoutData, days: Int): Boolean {
@@ -1362,4 +1412,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         handler.postDelayed(block, 800)
     }
 
-    
+    companion object {
+        private var instance: WorkoutSyncAccessibilityService? = null
+        fun getInstance(): WorkoutSyncAccessibilityService? = instance
+    }
+}
