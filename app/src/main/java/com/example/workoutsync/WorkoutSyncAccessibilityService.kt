@@ -77,7 +77,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (intent != null) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(intent)
-            // Даем приложению время загрузиться (ждем 3 секунды перед первым поиском)
             handler.postDelayed({ findLatestWorkout(1) }, 3000)
         } else {
             LogRepository.add("ОШИБКА: Samsung Health не найден!")
@@ -86,56 +85,55 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     private fun findLatestWorkout(attempt: Int) {
         val rootNode = rootInActiveWindow
-        if (rootNode == null) {
-            if (attempt <= 10) {
+        if (rootNode == null || rootNode.packageName != "com.sec.android.app.shealth") {
+            if (attempt <= 15) {
                 handler.postDelayed({ findLatestWorkout(attempt + 1) }, 1000)
             } else {
-                LogRepository.add("ОШИБКА: Экран Samsung Health не загрузился.")
+                LogRepository.add("ОШИБКА: Samsung Health не загрузился.")
             }
             return
         }
 
-        // Проверяем, что мы вообще в Samsung Health
-        if (rootNode.packageName != "com.sec.android.app.shealth") {
-            if (attempt <= 10) {
-                handler.postDelayed({ findLatestWorkout(attempt + 1) }, 1000)
-            }
-            return
-        }
-
-        // Ищем тренировки
+        // 1. Проверяем, есть ли уже тренировки на экране
         val workouts = rootNode.findAccessibilityNodeInfosByViewId("com.sec.android.app.shealth:id/workout_total_view")
+        if (!workouts.isNullOrEmpty()) {
+            LogRepository.add("Тренировки найдены на экране!")
+            processWorkout(workouts[0])
+            return
+        }
+
+        // 2. Если тренировок нет, ищем вкладку "Активность" (или "Тренировки", на всякий случай)
+        val activityTabs = rootNode.findAccessibilityNodeInfosByText("Активность")
+        val workoutTabs = rootNode.findAccessibilityNodeInfosByText("Тренировки")
         
-        if (workouts.isNullOrEmpty()) {
-            // Если тренировок нет, возможно мы на главном экране. Пробуем найти вкладку "Тренировки".
-            val tabs = rootNode.findAccessibilityNodeInfosByText("Тренировки")
-            val tabsAlt = rootNode.findAccessibilityNodeInfosByText("Упражнения")
-            
-            if (!tabs.isNullOrEmpty()) {
-                LogRepository.add("Кликаем на вкладку 'Тренировки'...")
-                tabs[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val targetTabList = if (!activityTabs.isNullOrEmpty()) activityTabs else workoutTabs
+
+        if (!targetTabList.isNullOrEmpty()) {
+            LogRepository.add("Ищем вкладку...")
+            var clickableNode: AccessibilityNodeInfo? = targetTabList[0]
+            // Ищем родителя, по которому можно кликнуть
+            while (clickableNode != null && !clickableNode.isClickable) {
+                clickableNode = clickableNode.parent
+            }
+            if (clickableNode != null) {
+                LogRepository.add("Нажали на вкладку. Ждем загрузки списка...")
+                clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 handler.postDelayed({ findLatestWorkout(attempt + 1) }, 2000)
                 return
-            } else if (!tabsAlt.isNullOrEmpty()) {
-                 LogRepository.add("Кликаем на вкладку 'Упражнения'...")
-                 tabsAlt[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                 handler.postDelayed({ findLatestWorkout(attempt + 1) }, 2000)
-                 return
             }
-
-            // Если не нашли ни тренировок, ни вкладок, ждем и пробуем снова
-            if (attempt <= 15) {
-                LogRepository.add("Ждем загрузки списка тренировок (попытка $attempt)...")
-                handler.postDelayed({ findLatestWorkout(attempt + 1) }, 1500)
-            } else {
-                LogRepository.add("ОШИБКА: Не удалось найти тренировки. Откройте вкладку Тренировки вручную.")
-            }
-            return
         }
 
-        // Ура, тренировки найдены!
-        val latestWorkout = workouts[0]
-        val desc = latestWorkout.contentDescription?.toString() ?: ""
+        // 3. Если ничего не нашли, ждем дальше
+        if (attempt <= 15) {
+            LogRepository.add("Ждем загрузки (попытка $attempt)...")
+            handler.postDelayed({ findLatestWorkout(attempt + 1) }, 1500)
+        } else {
+            LogRepository.add("ОШИБКА: Не удалось найти вкладку 'Активность' или тренировки.")
+        }
+    }
+
+    private fun processWorkout(workoutNode: AccessibilityNodeInfo) {
+        val desc = workoutNode.contentDescription?.toString() ?: ""
         
         if (desc.isEmpty()) {
             LogRepository.add("ОШИБКА: У тренировки нет текста.")
@@ -157,7 +155,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             
             // КЛИКАЕМ по тренировке, чтобы открыть её
             LogRepository.add("Открываем детали тренировки для скриншота...")
-            latestWorkout.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            workoutNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             
             // Ждем загрузки экрана с картой (3 секунды)
             handler.postDelayed({ takeScreenAndSave() }, 3000)
@@ -333,7 +331,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (!photoBtn.isNullOrEmpty()) {
             LogRepository.add("Кнопка фото найдена! Нажимаем...")
             photoBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            LogRepository.add("ОТКРЫЛАСЬ ГАЛЕРЕЯ. Выберите фото ВРУЧНУЮ и нажмите Сохранить в Simpla. ЖДУ ВАШ ЛОГ ГАЛЕРЕИ!")
+            LogRepository.add("ОТКРЫЛАСЬ ГАЛЕРЕЯ. Выберите фото ВРУЧНУЮ и нажмите Сохранить в Simpla.")
         } else if (attempt <= 6) {
             LogRepository.add("Кнопка фото не видна. Прокручиваем (попытка $attempt)...")
             rootNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
