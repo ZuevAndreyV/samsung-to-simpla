@@ -84,7 +84,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun resetApps(onComplete: () -> Unit) {
         var pressCount = 0
         val maxPresses = 6
-        
+
         fun pressBack() {
             if (pressCount < maxPresses) {
                 performGlobalAction(GLOBAL_ACTION_BACK)
@@ -133,6 +133,9 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
         if (attempt <= 15) {
             handler.postDelayed({ findLatestWorkout(attempt + 1) }, 1500)
+        } else {
+            // 🔧 FIX: раньше здесь бот молча останавливался
+            LogRepository.add("ОШИБКА: ничего не нашли — ни список тренировок, ни плашку 'Тренировки на этой неделе', ни вкладку 'Активность'. Включите инспектор и пришлите лог.")
         }
     }
 
@@ -141,10 +144,10 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         while (clickableNode != null && !clickableNode.isClickable) {
             clickableNode = clickableNode.parent
         }
-        
+
         if (clickableNode != null) clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         else node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        
+
         handler.postDelayed({ findLatestWorkout(attempt + 1) }, 2500)
     }
 
@@ -153,22 +156,22 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (desc.isEmpty()) return
 
         LogRepository.add("Найдена тренировка: $desc")
-        
+
         try {
             val parts = desc.split(", ")
             workoutType = parts[0]
             workoutDistance = parts[1].replace(" км", "").replace(",", ".")
-            
+
             val timeStr = parts[2]
             workoutTimeHours = Regex("(\\d+)\\s*час").find(timeStr)?.groupValues?.get(1) ?: "0"
             workoutTimeMinutes = Regex("(\\d+)\\s*мин").find(timeStr)?.groupValues?.get(1) ?: "0"
 
             LogRepository.add("Данные: $workoutType, $workoutDistance км, $workoutTimeHours ч $workoutTimeMinutes мин")
             LogRepository.add("Открываем детали тренировки. Ждем загрузки карты...")
-            
+
             workoutNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             handler.postDelayed({ clickShareButton(1) }, 3000)
-            
+
         } catch (e: Exception) {
             LogRepository.add("ОШИБКА парсинга: ${e.message}")
             openSimpla()
@@ -179,12 +182,12 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val rootNode = rootInActiveWindow ?: return
 
         val shareBtn = rootNode.findAccessibilityNodeInfosByViewId("com.sec.android.app.shealth:id/exercise_workout_result_share_button")
-        
+
         if (!shareBtn.isNullOrEmpty()) {
             LogRepository.add("Экран загрузился! Нашли кнопку 'Поделиться'. Нажимаем...")
             shareBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
             handler.postDelayed({ clickMapGraphTab(1) }, 3000)
-            
+
         } else if (attempt <= 15) {
             LogRepository.add("Ждем появления кнопки 'Поделиться' ($attempt/15)")
             handler.postDelayed({ clickShareButton(attempt + 1) }, 1000)
@@ -196,7 +199,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     private fun clickMapGraphTab(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
-        
+
         val mapTab = rootNode.findAccessibilityNodeInfosByText("Карта/график")
             ?: rootNode.findAccessibilityNodeInfosByText("Карта")
 
@@ -208,7 +211,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             }
             if (clickableNode != null) clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             else mapTab[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            
+
             handler.postDelayed({ clickSaveImageButton(1) }, 2000)
         } else if (attempt <= 10) {
             LogRepository.add("Ждем появления вкладки 'Карта/график' ($attempt/10)")
@@ -221,10 +224,9 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     private fun clickSaveImageButton(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
-        
+
         var success = false
 
-        // Способ 1: Ищем по тексту
         val saveBtnText = rootNode.findAccessibilityNodeInfosByText("Сохранить")
         if (!saveBtnText.isNullOrEmpty()) {
             for (node in saveBtnText) {
@@ -233,7 +235,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Способ 2: Ищем по описанию
         if (!success) {
             val saveBtnDesc = rootNode.findAccessibilityNodeInfosByText("Сохранить изображение")
             if (!saveBtnDesc.isNullOrEmpty()) {
@@ -244,7 +245,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Способ 3: Ищем кнопку "Отмена" и берем ее соседа (так как они в одном контейнере)
         if (!success) {
             val cancelBtn = rootNode.findAccessibilityNodeInfosByText("Отмена")
             if (!cancelBtn.isNullOrEmpty()) {
@@ -273,7 +273,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    // Вспомогательная функция: поднимается вверх по дереву и кликает по первому кликабельному элементу
     private fun performClickUpwards(node: AccessibilityNodeInfo): Boolean {
         var clickableNode: AccessibilityNodeInfo? = node
         while (clickableNode != null) {
@@ -285,6 +284,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         return false
     }
 
+    // 🔧 FIX: после запуска Simpla идём сначала на "Мой день", а не сразу к btnMore
     private fun openSimpla() {
         LogRepository.add("Сброс открытых окон перед запуском Simpla...")
         resetApps {
@@ -293,29 +293,87 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             if (intent != null) {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 startActivity(intent)
-                handler.postDelayed({ clickAddWorkoutButton(1) }, 3000)
+                handler.postDelayed({ clickMyDayTab(1) }, 3000)
+            } else {
+                LogRepository.add("ОШИБКА: Simpla не найден (com.simplerun.app)!")
             }
         }
+    }
+
+    // 🔧 NEW: клик по нижней кнопке "Мой день"
+    private fun clickMyDayTab(attempt: Int) {
+        val rootNode = rootInActiveWindow
+        if (rootNode == null) {
+            if (attempt <= 10) handler.postDelayed({ clickMyDayTab(attempt + 1) }, 1000)
+            else LogRepository.add("ОШИБКА: rootInActiveWindow == null при поиске 'Мой день'")
+            return
+        }
+
+        // Способ 1: по тексту
+        val byText = rootNode.findAccessibilityNodeInfosByText("Мой день")
+        if (!byText.isNullOrEmpty()) {
+            LogRepository.add("Нашли 'Мой день' по тексту (${byText.size} шт). Нажимаем...")
+            for (node in byText) {
+                if (performClickUpwards(node)) {
+                    LogRepository.add("Кликнули 'Мой день'. Ждем 2 сек...")
+                    handler.postDelayed({ clickAddWorkoutButton(1) }, 2000)
+                    return
+                }
+            }
+            LogRepository.add("'Мой день' найден по тексту, но клик не удался — пробуем по contentDescription")
+        }
+
+        // Способ 2: по contentDescription
+        val byDesc = findByContentDescriptionContains(rootNode, "Мой день")
+        if (byDesc != null) {
+            LogRepository.add("Нашли 'Мой день' по contentDescription. Нажимаем...")
+            if (performClickUpwards(byDesc)) {
+                handler.postDelayed({ clickAddWorkoutButton(1) }, 2000)
+                return
+            }
+        }
+
+        if (attempt <= 10) {
+            LogRepository.add("Ждем 'Мой день' ($attempt/10), пакет: ${rootNode.packageName}")
+            handler.postDelayed({ clickMyDayTab(attempt + 1) }, 1000)
+        } else {
+            LogRepository.add("ОШИБКА: кнопка 'Мой день' не найдена. Включите инспектор, откройте Simpla, нажмите 'Мой день' и пришлите viewId/text/desc из лога — сделаю точный селектор.")
+        }
+    }
+
+    // 🔧 NEW: обход дерева по contentDescription
+    private fun findByContentDescriptionContains(root: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
+        val desc = root.contentDescription?.toString() ?: ""
+        if (desc.contains(query, ignoreCase = true)) return root
+        for (i in 0 until root.childCount) {
+            val child = root.getChild(i) ?: continue
+            val found = findByContentDescriptionContains(child, query)
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun clickAddWorkoutButton(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
         val btnMore = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/btnMore")
-        
+
         if (!btnMore.isNullOrEmpty()) {
-            LogRepository.add("Нажали btnMore. Ждем появления кнопки 'chAddCompleted'...")
+            LogRepository.add("Нашли btnMore. Нажимаем...")
             btnMore[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            handler.postDelayed({ findAddCompleted(1) }, 1500) // Исправлено: вынесли в отдельную функцию ожидания
+            handler.postDelayed({ findAddCompleted(1) }, 1500)
         } else if (attempt <= 10) {
-            LogRepository.add("Ждем загрузки Simpla ($attempt/10)")
+            LogRepository.add("Ждем btnMore на 'Мой день' ($attempt/10)")
             handler.postDelayed({ clickAddWorkoutButton(attempt + 1) }, 1000)
+        } else {
+            // 🔧 FIX: раньше здесь бот молча останавливался
+            LogRepository.add("ОШИБКА: btnMore не найден на экране 'Мой день'. Включите инспектор и пришлите лог с этого экрана (нажмите ту самую кнопку '...'/'добавить', что вы нажимаете руками).")
         }
     }
 
     private fun findAddCompleted(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
         val chAdd = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/chAddCompleted")
-        
+
         if (!chAdd.isNullOrEmpty()) {
             LogRepository.add("Нашли кнопку добавления. Нажимаем...")
             chAdd[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -330,19 +388,25 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     private fun fillForm() {
         val rootNode = rootInActiveWindow ?: return
-        
+
         val fields = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/etValue")
         if (!fields.isNullOrEmpty()) {
+            // 🔧 NEW: лог, чтобы видеть, сколько полей нашлось (вдруг дистанция не первая)
+            LogRepository.add("Нашли ${fields.size} полей etValue. Первое заполняем как дистанцию: $workoutDistance")
             val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutDistance) }
             fields[0].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            LogRepository.add("Ввели дистанцию: $workoutDistance")
+        } else {
+            // 🔧 FIX: раньше молча шли дальше
+            LogRepository.add("ОШИБКА: поля etValue не найдены — дистанция не введена")
         }
 
+        // 🔧 FIX: клик по метке "Время" через подъём по дереву
         val timeField = rootNode.findAccessibilityNodeInfosByText("Время")
-        if (timeField != null && timeField.isNotEmpty()) {
-             timeField[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-             handler.postDelayed({ fillTimePicker() }, 1500)
+        if (!timeField.isNullOrEmpty() && performClickUpwards(timeField[0])) {
+            LogRepository.add("Открываем поле 'Время'...")
+            handler.postDelayed({ fillTimePicker() }, 1500)
         } else {
+            LogRepository.add("Не нашли поле 'Время', пропускаем ввод времени")
             clickSaveAndReopen()
         }
     }
@@ -356,15 +420,18 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             if (!hourField.isNullOrEmpty() && !minField.isNullOrEmpty()) {
                 val argsH = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutTimeHours) }
                 hourField[0].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsH)
-                
+
                 val argsM = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutTimeMinutes) }
                 minField[0].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsM)
-                
+
                 LogRepository.add("Ввели время: $workoutTimeHours:$workoutTimeMinutes")
-                
+
                 val okBtn = rootNode.findAccessibilityNodeInfosByViewId("android:id/button1")
                 if (!okBtn.isNullOrEmpty()) okBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 else performGlobalAction(GLOBAL_ACTION_BACK)
+            } else {
+                // 🔧 FIX: раньше молча выходили
+                LogRepository.add("ОШИБКА: поля времени (input_hour/input_minute) не найдены. Возможно, время вводится другим способом — пришлите лог инспектора с экрана выбора времени.")
             }
         } catch (e: Exception) {
             LogRepository.add("ОШИБКА ввода времени: ${e.message}")
@@ -372,19 +439,25 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         handler.postDelayed({ clickSaveAndReopen() }, 1500)
     }
 
-    private fun clickSaveAndReopen() {
+    // 🔧 FIX: добавил retry и лог, если кнопка не нашлась
+    private fun clickSaveAndReopen(attempt: Int = 1) {
         val rootNode = rootInActiveWindow ?: return
         val saveBtn = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/save")
         if (!saveBtn.isNullOrEmpty()) {
             saveBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            LogRepository.add("Нажали СОХРАНИТЬ. Ждем возврата в меню...")
+            LogRepository.add("Нажали СОХРАНИТЬ. Ждем возврата в список...")
             handler.postDelayed({ findCreatedWorkoutInList(1) }, 3000)
+        } else if (attempt <= 5) {
+            LogRepository.add("Ждем кнопку save ($attempt/5)")
+            handler.postDelayed({ clickSaveAndReopen(attempt + 1) }, 1000)
+        } else {
+            LogRepository.add("ОШИБКА: кнопка save не найдена. Включите инспектор и пришлите лог с экрана редактирования тренировки.")
         }
     }
 
     private fun findCreatedWorkoutInList(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
-        
+
         val textNodes = rootNode.findAccessibilityNodeInfosByText(workoutDistance)
         if (!textNodes.isNullOrEmpty()) {
             var clickableNode: AccessibilityNodeInfo? = textNodes[0]
@@ -395,17 +468,23 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 LogRepository.add("Открыли тренировку на редактирование.")
                 handler.postDelayed({ scrollAndFindPhoto(1) }, 2000)
+                return
             }
-        } else if (attempt <= 10) {
-            LogRepository.add("Ждем появления тренировки в списке ($attempt/10)")
+        }
+
+        if (attempt <= 10) {
+            LogRepository.add("Ждем тренировку в списке по '$workoutDistance' ($attempt/10)")
             handler.postDelayed({ findCreatedWorkoutInList(attempt + 1) }, 1500)
+        } else {
+            // 🔧 FIX: раньше молча останавливался
+            LogRepository.add("ОШИБКА: созданная тренировка не найдена в списке по '$workoutDistance'. Возможно, Simpla отображает дистанцию в другом формате (например, '5,00' или '5.0 км'). Пришлите лог инспектора с этого экрана.")
         }
     }
 
     private fun scrollAndFindPhoto(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
         val photoBtn = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/cvTrainingImage")
-        
+
         if (!photoBtn.isNullOrEmpty()) {
             LogRepository.add("Кнопка фото найдена! Нажимаем...")
             photoBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -414,6 +493,9 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             LogRepository.add("Кнопка фото не видна. Прокручиваем...")
             rootNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             handler.postDelayed({ scrollAndFindPhoto(attempt + 1) }, 1000)
+        } else {
+            // 🔧 FIX: раньше молча останавливался
+            LogRepository.add("ОШИБКА: кнопка фото (cvTrainingImage) не найдена после 8 прокруток. Включите инспектор и пришлите лог с экрана редактирования тренировки (низ экрана).")
         }
     }
 }
