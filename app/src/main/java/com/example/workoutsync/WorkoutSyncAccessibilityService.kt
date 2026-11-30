@@ -55,6 +55,42 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
+   // 🔧 NEW: дамп всего дерева активного окна в лог
+fun dumpActiveWindowTree() {
+    val root = rootInActiveWindow
+    if (root == null) {
+        LogRepository.add("ДАМП: rootInActiveWindow == null")
+        return
+    }
+    LogRepository.add("=== ДАМП ДЕРЕВА (${root.packageName}) ===")
+    dumpNode(root, 0)
+    LogRepository.add("=== КОНЕЦ ДАМПА ===")
+}
+
+private fun dumpNode(node: AccessibilityNodeInfo, depth: Int) {
+    val indent = "  ".repeat(depth)
+    val rect = android.graphics.Rect()
+    node.getBoundsInScreen(rect)
+    val line = buildString {
+        append(indent)
+        append("└ ")
+        append(node.className?.toString()?.substringAfterLast('.') ?: "?")
+        node.viewIdResourceName?.let { append(" id=$it") }
+        node.text?.let { if (it.isNotEmpty()) append(" text=\"$it\"") }
+        node.contentDescription?.let { if (it.isNotEmpty()) append(" desc=\"$it\"") }
+        if (node.isClickable) append(" CLICKABLE")
+        append(" [${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
+    }
+    LogRepository.add(line)
+
+    // Ограничиваем глубину, чтобы лог не взорвался
+    if (depth > 25) return
+
+    for (i in 0 until node.childCount) {
+        val child = node.getChild(i) ?: continue
+        dumpNode(child, depth + 1)
+    }
+}
     override fun onInterrupt() {
         LogRepository.add("Служба прервана")
     }
