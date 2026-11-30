@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Workout Sync</string>
+    <string name="accessibility_service_label">Workout Sync Accessibility</string>
+    <string name="accessibility_service_description">Служба для автоматического переноса тренировок из Samsung Health в Simpla. Включите её для работы бота и режима инспектора.</string>
+</resources>
