@@ -72,7 +72,7 @@ class MainActivity : Activity() {
         }
 
         val prefs = getSharedPreferences("workout_sync_prefs", Context.MODE_PRIVATE)
-        val savedDays = prefs.getInt("sync_days_period", 7)
+        val savedDays = prefs.getInt("sync_days_period", 2)
         daysPeriodEdit.setText(savedDays.toString())
         inspectorSwitch.isChecked = prefs.getBoolean("inspector_mode", false)
         autoSaveSwitch.isChecked = prefs.getBoolean("auto_save", false)
@@ -81,7 +81,7 @@ class MainActivity : Activity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                val days = s?.toString()?.toIntOrNull()?.coerceIn(1, 365) ?: 7
+                val days = s?.toString()?.toIntOrNull()?.coerceIn(1, 365) ?: 2
                 prefs.edit().putInt("sync_days_period", days).apply()
             }
         })
@@ -106,7 +106,7 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Сначала включите службу Accessibility!", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
-            val days = daysPeriodEdit.text.toString().toIntOrNull()?.coerceIn(1, 365) ?: 7
+            val days = daysPeriodEdit.text.toString().toIntOrNull()?.coerceIn(1, 365) ?: 2
             prefs.edit().putInt("sync_days_period", days).apply()
             LogRepository.add("=== ЗАПУСК ПЕРЕНОСА (период: $days дн.) ===")
             WorkoutSyncAccessibilityService.getInstance()?.startAutomation()
