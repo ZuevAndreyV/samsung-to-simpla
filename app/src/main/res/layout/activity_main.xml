@@ -27,6 +27,30 @@
         android:text="Включить службу Accessibility"
         android:paddingBottom="8dp" />
 
+    <!-- Блок с кнопками управления логом -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingBottom="8dp">
+
+        <Button
+            android:id="@+id/copyLogButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Копировать"
+            android:layout_marginEnd="4dp"/>
+
+        <Button
+            android:id="@+id/shareLogButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Поделиться"
+            android:layout_marginStart="4dp"/>
+    </LinearLayout>
+
     <Button
         android:id="@+id/clearLogButton"
         android:layout_width="match_parent"
