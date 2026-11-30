@@ -2,6 +2,8 @@ package com.example.workoutsync
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -13,6 +15,7 @@ import android.widget.Button
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 
 class MainActivity : Activity() {
 
@@ -21,11 +24,25 @@ class MainActivity : Activity() {
     private lateinit var inspectorSwitch: Switch
     private lateinit var enableServiceButton: Button
     private lateinit var clearLogButton: Button
+    private lateinit var copyLogButton: Button
+    private lateinit var shareLogButton: Button
+    
     private val handler = Handler(Looper.getMainLooper())
+    private var lastLogCount = -1
+
+    // Обновляем лог раз в секунду, но только если появились новые записи
     private val updateLogRunnable = object : Runnable {
         override fun run() {
-            updateLog()
-            handler.postDelayed(this, 500)
+            val logs = LogRepository.getLogs()
+            if (logs.size != lastLogCount) {
+                lastLogCount = logs.size
+                logTextView.text = logs.joinToString("\n")
+                // Мягкая прокрутка вниз только при обновлении
+                scrollView.post {
+                    scrollView.fullScroll(ScrollView.FOCUS_DOWN)
+                }
+            }
+            handler.postDelayed(this, 1000)
         }
     }
 
@@ -38,6 +55,8 @@ class MainActivity : Activity() {
         inspectorSwitch = findViewById(R.id.inspectorSwitch)
         enableServiceButton = findViewById(R.id.enableServiceButton)
         clearLogButton = findViewById(R.id.clearLogButton)
+        copyLogButton = findViewById(R.id.copyLogButton)
+        shareLogButton = findViewById(R.id.shareLogButton)
 
         val prefs = getSharedPreferences("workout_sync_prefs", Context.MODE_PRIVATE)
         inspectorSwitch.isChecked = prefs.getBoolean("inspector_mode", false)
@@ -54,7 +73,27 @@ class MainActivity : Activity() {
 
         clearLogButton.setOnClickListener {
             LogRepository.clear()
-            updateLog()
+            lastLogCount = -1
+            updateLogRunnable.run() // Принудительно обновить экран
+        }
+
+        copyLogButton.setOnClickListener {
+            val logText = LogRepository.getLogs().joinToString("\n")
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = ClipData.newPlainText("Workout Sync Log", logText)
+            clipboard.setPrimaryClip(clip)
+            Toast.makeText(this, "Лог скопирован в буфер обмена", Toast.LENGTH_SHORT).show()
+        }
+
+        shareLogButton.setOnClickListener {
+            val logText = LogRepository.getLogs().joinToString("\n")
+            val sendIntent: Intent = Intent().apply {
+                action = Intent.ACTION_SEND
+                putExtra(Intent.EXTRA_TEXT, logText)
+                type = "text/plain"
+            }
+            val shareIntent = Intent.createChooser(sendIntent, "Отправить лог через...")
+            startActivity(shareIntent)
         }
 
         updateServiceStatus()
@@ -92,14 +131,6 @@ class MainActivity : Activity() {
             }
         }
         return false
-    }
-
-    private fun updateLog() {
-        val logs = LogRepository.getLogs()
-        logTextView.text = logs.joinToString("\n")
-        scrollView.post {
-            scrollView.fullScroll(ScrollView.FOCUS_DOWN)
-        }
     }
 }
 
