@@ -13,6 +13,8 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 
 class WorkoutSyncAccessibilityService : AccessibilityService() {
 
@@ -22,15 +24,19 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     }
 
     private var inspectorMode = false
+    private var syncDaysPeriod = 7
     private val handler = Handler(Looper.getMainLooper())
 
+    private var currentSignature = ""
     private var workoutType = ""
     private var workoutDistance = ""
+    private var workoutDate: LocalDate = LocalDate.now()
     private var startHour = "12"
     private var startMinute = "00"
     private var durationHours = 0
     private var durationMinutes = 0
     private var durationSeconds = 0
+    private var scrollAttemptsInSamsung = 0
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -91,16 +97,18 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun updateSettings() {
         val prefs = getSharedPreferences("workout_sync_prefs", Context.MODE_PRIVATE)
         inspectorMode = prefs.getBoolean("inspector_mode", false)
+        syncDaysPeriod = prefs.getInt("sync_days_period", 7)
     }
     fun startAutomation() {
-        LogRepository.add("Сброс открытых окон...")
+        updateSettings()
+        scrollAttemptsInSamsung = 0
+        LogRepository.add("Сброс окон. Ищем тренировки за $syncDaysPeriod дн...")
         resetApps {
-            LogRepository.add("Открываем Samsung Health...")
             val intent = packageManager.getLaunchIntentForPackage("com.sec.android.app.shealth")
             if (intent != null) {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 startActivity(intent)
-                handler.postDelayed({ findLatestWorkout(1) }, 4000)
+                handler.postDelayed({ openWorkoutsList(1) }, 4000)
             } else {
                 LogRepository.add("ОШИБКА: Samsung Health не найден!")
             }
@@ -122,42 +130,124 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         pressBack()
     }
 
-    private fun findLatestWorkout(attempt: Int) {
+    private fun openWorkoutsList(attempt: Int) {
         val rootNode = rootInActiveWindow
         if (rootNode == null || rootNode.packageName != "com.sec.android.app.shealth") {
-            if (attempt <= 15) handler.postDelayed({ findLatestWorkout(attempt + 1) }, 1000)
+            if (attempt <= 15) handler.postDelayed({ openWorkoutsList(attempt + 1) }, 1000)
             return
         }
+
         val workouts = rootNode.findAccessibilityNodeInfosByViewId(
             "com.sec.android.app.shealth:id/workout_total_view"
         )
         if (!workouts.isNullOrEmpty()) {
-            processWorkout(workouts.first())
+            switchToWeeksTabAndScan()
             return
         }
+
         val weekTile = rootNode.findAccessibilityNodeInfosByText("Тренировки на этой неделе")
         if (!weekTile.isNullOrEmpty()) {
             performClickUpwards(weekTile.first())
-            handler.postDelayed({ findLatestWorkout(attempt + 1) }, 2500)
+            handler.postDelayed({ openWorkoutsList(attempt + 1) }, 2500)
             return
         }
+
         val activityTabs = rootNode.findAccessibilityNodeInfosByText("Активность")
         if (!activityTabs.isNullOrEmpty()) {
             for (tab in activityTabs) {
                 if (tab.isClickable || tab.parent?.isClickable == true) {
                     performClickUpwards(tab)
-                    handler.postDelayed({ findLatestWorkout(attempt + 1) }, 2500)
+                    handler.postDelayed({ openWorkoutsList(attempt + 1) }, 2500)
                     return
                 }
             }
         }
-        if (attempt <= 15) handler.postDelayed({ findLatestWorkout(attempt + 1) }, 1500)
+
+        if (attempt <= 15) handler.postDelayed({ openWorkoutsList(attempt + 1) }, 1500)
     }
 
-    private fun processWorkout(workoutNode: AccessibilityNodeInfo) {
-        val desc = workoutNode.contentDescription?.toString() ?: ""
-        if (desc.isEmpty()) return
-        LogRepository.add("Найдена тренировка: $desc")
+    private fun switchToWeeksTabAndScan() {
+        val rootNode = rootInActiveWindow ?: return
+        val weeksTab = rootNode.findAccessibilityNodeInfosByText("Недели")?.firstOrNull()
+        if (weeksTab != null) {
+            LogRepository.add("Переключаем отображение на вкладку 'Недели'...")
+            performClickUpwards(weeksTab)
+            handler.postDelayed({ scanWorkoutsForPeriod() }, 2000)
+        } else {
+            scanWorkoutsForPeriod()
+        }
+    }
+
+    private fun scanWorkoutsForPeriod() {
+        val rootNode = rootInActiveWindow ?: return
+        val workouts = rootNode.findAccessibilityNodeInfosByViewId(
+            "com.sec.android.app.shealth:id/workout_total_view"
+        ) ?: emptyList()
+
+        val today = LocalDate.now()
+        var reachedOlderThanPeriod = false
+
+        for (node in workouts) {
+            val desc = node.contentDescription?.toString() ?: continue
+            if (desc.isEmpty()) continue
+
+            val parsedDate = parseRussianDateFromSamsung(desc, today)
+            val daysAgo = ChronoUnit.DAYS.between(parsedDate, today)
+
+            if (daysAgo > syncDaysPeriod) {
+                reachedOlderThanPeriod = true
+                continue
+            }
+
+            if (SyncedWorkoutsStore.isSynced(this, desc)) {
+                LogRepository.add("Пропускаем дубль: $desc")
+                continue
+            }
+
+            LogRepository.add("Найдена новая тренировка ($parsedDate): $desc")
+            startProcessingWorkout(node, desc, parsedDate)
+            return
+        }
+
+        if (!reachedOlderThanPeriod && scrollAttemptsInSamsung < 6) {
+            scrollAttemptsInSamsung++
+            LogRepository.add("Листаем список вниз ($scrollAttemptsInSamsung/6)...")
+            val scrollable = findScrollableNode(rootNode) ?: rootNode
+            scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            handler.postDelayed({ scanWorkoutsForPeriod() }, 1500)
+        } else {
+            LogRepository.add("=== ВСЕ ТРЕНИРОВКИ ЗА $syncDaysPeriod ДН. ПЕРЕНЕСЕНЫ! ===")
+        }
+    }
+    private fun parseRussianDateFromSamsung(desc: String, today: LocalDate): LocalDate {
+        val lower = desc.lowercase()
+        if (lower.contains("сегодня")) return today
+        if (lower.contains("вчера")) return today.minusDays(1)
+
+        val months = mapOf(
+            "янв" to 1, "фев" to 2, "мар" to 3, "апр" to 4,
+            "мая" to 5, "май" to 5, "июн" to 6, "июл" to 7,
+            "авг" to 8, "сен" to 9, "окт" to 10, "ноя" to 11, "дек" to 12
+        )
+        val match = Regex("(\\d{1,2})\\s+([а-яё]{3,})").find(lower)
+        if (match != null) {
+            val day = match.groupValues.getOrElse(1) { "1" }.toIntOrNull() ?: today.dayOfMonth
+            val monPrefix = match.groupValues.getOrElse(2) { "" }.take(3)
+            val month = months[monPrefix] ?: today.monthValue
+            var year = today.year
+            var candidate = runCatching { LocalDate.of(year, month, day) }.getOrNull() ?: today
+            if (candidate.isAfter(today.plusDays(1))) {
+                year -= 1
+                candidate = runCatching { LocalDate.of(year, month, day) }.getOrNull() ?: today
+            }
+            return candidate
+        }
+        return today
+    }
+
+    private fun startProcessingWorkout(workoutNode: AccessibilityNodeInfo, desc: String, date: LocalDate) {
+        currentSignature = desc
+        workoutDate = date
         try {
             val parts = desc.split(", ")
             workoutType = parts.getOrElse(0) { "" }
@@ -178,14 +268,10 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 startMinute = timeMatch.groupValues.getOrElse(2) { "00" }.padStart(2, '0')
             }
 
-            LogRepository.add(
-                "Данные: $workoutType, $workoutDistance км, старт $startHour:$startMinute, " +
-                "длит. $durationHours:$durationMinutes:$durationSeconds"
-            )
             workoutNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             handler.postDelayed({ clickShareButton(1) }, 3000)
         } catch (e: Exception) {
-            openSimplaClean()
+            LogRepository.add("ОШИБКА разбора: ${e.message}")
         }
     }
 
@@ -287,12 +373,51 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         )
         if (!chAdd.isNullOrEmpty()) {
             performClickUpwards(chAdd.first())
-            handler.postDelayed({ openStartTimeField() }, 2000)
+            handler.postDelayed({ openDateFieldIfNeeded() }, 2000)
         } else if (attempt <= 5) {
             handler.postDelayed({ findAddCompleted(attempt + 1) }, 1000)
         } else {
+            openDateFieldIfNeeded()
+        }
+    }
+
+    private fun openDateFieldIfNeeded() {
+        if (workoutDate == LocalDate.now()) {
+            openStartTimeField()
+            return
+        }
+        val rootNode = rootInActiveWindow ?: return
+        val dateRow = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/llTrainingDate")?.firstOrNull()
+            ?: rootNode.findAccessibilityNodeInfosByText("Дата")?.firstOrNull()
+        if (dateRow != null && performClickUpwards(dateRow)) {
+            LogRepository.add("Выбираем дату: $workoutDate...")
+            handler.postDelayed({ selectDateInCalendar(0) }, 1500)
+        } else {
             openStartTimeField()
         }
+    }
+
+    private fun selectDateInCalendar(monthShiftStep: Int) {
+        val today = LocalDate.now()
+        val monthsDiff = (today.year - workoutDate.year) * 12 + (today.monthValue - workoutDate.monthValue)
+
+        if (monthShiftStep < monthsDiff) {
+            val prevMonthBtn = findNodeByViewIdInAllWindows("android:id/prev")
+                ?: findNodeByTextInAllWindows("<")
+            if (prevMonthBtn != null) {
+                performClickUpwards(prevMonthBtn)
+                handler.postDelayed({ selectDateInCalendar(monthShiftStep + 1) }, 800)
+                return
+            }
+        }
+
+        val dayStr = workoutDate.dayOfMonth.toString()
+        val dayNode = findNodeByTextInAllWindows(dayStr)
+        if (dayNode != null) performClickUpwards(dayNode)
+
+        val okBtn = findNodeByViewIdInAllWindows("android:id/button1") ?: findNodeByTextInAllWindows("OK")
+        if (okBtn != null) performClickUpwards(okBtn)
+        handler.postDelayed({ openStartTimeField() }, 1500)
     }
 
     private fun openStartTimeField() {
@@ -321,14 +446,10 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun fillStartTimeInputs() {
         val editTexts = collectNodesByClassInAllWindows("android.widget.EditText")
         if (editTexts.size >= 2) {
-            val argsH = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, startHour)
-            }
+            val argsH = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, startHour) }
             editTexts.first().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsH)
-            val argsM = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, startMinute)
-            }
-            editTexts[1].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsM)
+            val argsM = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, startMinute) }
+            editTexts.getOrNull(1)?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsM)
         }
         val okBtn = findNodeByViewIdInAllWindows("android:id/button1") ?: findNodeByTextInAllWindows("OK")
         if (okBtn != null) performClickUpwards(okBtn)
@@ -373,9 +494,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun fillDistanceDialog() {
         val editTexts = collectNodesByClassInAllWindows("android.widget.EditText")
         if (editTexts.isNotEmpty()) {
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutDistance)
-            }
+            val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutDistance) }
             editTexts.first().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         }
         val okBtn = findNodeByViewIdInAllWindows("android:id/button1") ?: findNodeByTextInAllWindows("OK")
@@ -388,7 +507,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val saveBtn = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/save")
         if (!saveBtn.isNullOrEmpty()) {
             performClickUpwards(saveBtn.first())
-            handler.postDelayed({ findCreatedWorkoutAndOpenMenu(1) }, 3000)
+            handler.postDelayed({ findExactCardAndOpenMenu(1) }, 3000)
         } else if (attempt <= 5) {
             handler.postDelayed({ clickSaveInitial(attempt + 1) }, 1000)
         }
@@ -407,33 +526,60 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findCreatedWorkoutAndOpenMenu(attempt: Int) {
+    private fun findExactCardAndOpenMenu(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
         val exactDuration = getFormattedDurationForSimpla()
         val roundedDist = getRoundedDistanceForSimpla()
-        var anchorNodes = rootNode.findAccessibilityNodeInfosByText(exactDuration)
-        if (anchorNodes.isNullOrEmpty()) anchorNodes = rootNode.findAccessibilityNodeInfosByText(roundedDist)
 
-        if (!anchorNodes.isNullOrEmpty()) {
-            val moreBtn = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/btnMore")
-            if (!moreBtn.isNullOrEmpty() && performClickUpwards(moreBtn.first())) {
-                LogRepository.add("Нажали btnMore. Ищем 'Редактировать'...")
+        val allMoreBtns = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/btnMore") ?: emptyList()
+        for (moreBtn in allMoreBtns) {
+            val cardContainer = findCardContainerWithTexts(moreBtn, exactDuration, roundedDist)
+            if (cardContainer != null) {
+                LogRepository.add("Нашли карточку ($roundedDist км, $exactDuration). Жмем '3 точки'...")
+                performClickUpwards(moreBtn)
                 handler.postDelayed({ clickEditMenuItem(1) }, 1500)
                 return
             }
         }
-        if (attempt <= 10) handler.postDelayed({ findCreatedWorkoutAndOpenMenu(attempt + 1) }, 1500)
+
+        if (attempt <= 8) {
+            val scrollable = findScrollableNode(rootNode)
+            if (attempt > 2 && scrollable != null) {
+                scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            }
+            handler.postDelayed({ findExactCardAndOpenMenu(attempt + 1) }, 1200)
+        } else {
+            LogRepository.add("ОШИБКА: карточка ($roundedDist км, $exactDuration) не найдена.")
+        }
+    }
+
+    private fun findCardContainerWithTexts(btnMore: AccessibilityNodeInfo, dur: String, dist: String): AccessibilityNodeInfo? {
+        var parent: AccessibilityNodeInfo? = btnMore.parent
+        var depth = 0
+        while (parent != null && depth < 6) {
+            val texts = mutableListOf<String>()
+            collectAllTexts(parent, texts)
+            val joined = texts.joinToString(" ")
+            if (joined.contains(dur) && joined.contains(dist)) return parent
+            parent = parent.parent
+            depth++
+        }
+        return null
+    }
+
+    private fun collectAllTexts(node: AccessibilityNodeInfo, out: MutableList<String>) {
+        node.text?.toString()?.let { out.add(it) }
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { collectAllTexts(it, out) }
+        }
     }
 
     private fun clickEditMenuItem(attempt: Int) {
         val editBtn = findNodeByTextInAllWindows("Редактировать")
         if (editBtn != null && performClickUpwards(editBtn)) {
-            LogRepository.add("Нажали 'Редактировать'!")
             handler.postDelayed({ clickAddPhotoButton(1) }, 2000)
         } else if (attempt <= 8) {
             handler.postDelayed({ clickEditMenuItem(attempt + 1) }, 800)
-        } else {
-            LogRepository.add("ОШИБКА: 'Редактировать' не найдено.")
         }
     }
 
@@ -485,7 +631,12 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val saveBtn = findNodeByViewIdInAllWindows("com.simplerun.app:id/save")
             ?: findNodeByTextInAllWindows("СОХРАНИТЬ")
         if (saveBtn != null && performClickUpwards(saveBtn)) {
-            LogRepository.add("=== ПЕРЕНОС С КАРТИНКОЙ ЗАВЕРШЕН! ===")
+            if (currentSignature.isNotEmpty()) {
+                SyncedWorkoutsStore.markSynced(this, currentSignature)
+                LogRepository.add("Сохранили в базу перенесенных: $currentSignature")
+            }
+            LogRepository.add("Тренировка перенесена! Проверяем следующую за период...")
+            handler.postDelayed({ startAutomation() }, 3000)
         } else if (attempt <= 6) {
             handler.postDelayed({ clickFinalSave(attempt + 1) }, 800)
         }
@@ -528,13 +679,20 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             val cls = node.className?.toString() ?: ""
             if (node.isClickable && rect.top > screenHeight * 0.12 && rect.bottom < screenHeight * 0.85 &&
                 rect.width() in 120..600 && rect.height() in 120..600 &&
-                (cls.contains("ImageView") || cls.contains("FrameLayout") ||
-                 cls.contains("ViewGroup") || cls.contains("RelativeLayout"))
+                (cls.contains("ImageView") || cls.contains("FrameLayout") || cls.contains("ViewGroup") || cls.contains("RelativeLayout"))
             ) candidates.add(node)
             for (i in 0 until node.childCount) node.getChild(i)?.let { scan(it) }
         }
         for (root in getAllRoots()) scan(root)
         return candidates.minByOrNull { n -> val r = Rect(); n.getBoundsInScreen(r); r.top * 10000 + r.left }
+    }
+
+    private fun findScrollableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isScrollable) return node
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { findScrollableNode(it)?.let { res -> return res } }
+        }
+        return null
     }
 
     private fun findNodeByTextOrDescContains(node: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
