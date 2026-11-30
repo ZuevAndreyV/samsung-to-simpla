@@ -80,6 +80,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         isRunning = false
         LogRepository.add("⚠️ Служба прервана системой")
     }
+
     fun startAutomation() {
         val prefs = getSharedPreferences("workout_sync_prefs", Context.MODE_PRIVATE)
         val days = prefs.getInt("sync_days_period", 2)
@@ -216,7 +217,9 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
         check(0)
     }
+
     // ==================== ЭТАП 1: SAMSUNG HEALTH ====================
+
     private fun openSamsungActivityTab(attempt: Int) {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openSamsungActivityTab(attempt) })
@@ -274,7 +277,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
 
         if (topBarIcons.size >= 3) {
-            val secondIcon = topBarIcons
+            // 🔧 FIX: topBarIcons — это List, берём [1] (второй элемент)
+            val secondIcon = topBarIcons[1]
             val rect = Rect()
             secondIcon.getBoundsInScreen(rect)
             clickNodeOrParent(secondIcon)
@@ -315,6 +319,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             retry({ openWorkoutsCard() })
         }
     }
+
     private fun switchToWeeksTabAndScan(scrollAttempts: Int) {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ switchToWeeksTabAndScan(scrollAttempts) })
@@ -540,7 +545,9 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
         handler.postDelayed({ startSimplaEntry() }, 2400L)
     }
+
     // ==================== ЭТАП 2: SIMPLA (СОЗДАНИЕ ЗАПИСИ) ====================
+
     private fun startSimplaEntry() {
         if (!isRunning) return
         LogRepository.add("📲 Запускаю Simpla...")
@@ -715,8 +722,9 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val mm = parts.getOrNull(1) ?: "00"
         val edits = findAllNodesByClass(root, "android.widget.EditText")
         if (edits.size >= 2) {
-            setNodeTextAndCommit(edits, hh)
-            setNodeTextAndCommit(edits, mm)
+            // 🔧 FIX: edits — это List, передаём отдельные EditText
+            setNodeTextAndCommit(edits[0], hh)
+            setNodeTextAndCommit(edits[1], mm)
             LogRepository.add("⌨️ Введено время старта: $hh:$mm")
             handler.postDelayed({
                 val okBtn = rootInActiveWindow?.let { findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true) }
@@ -730,6 +738,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             handler.postDelayed({ openSimplaDurationPicker() }, 1000)
         }
     }
+
     private fun openSimplaDurationPicker() {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openSimplaDurationPicker() })
@@ -759,9 +768,10 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
         if (pickers.size >= 3) {
             LogRepository.add("⌨️ Ввожу длительность напрямую: ${workout.hours}ч ${workout.minutes}м ${workout.seconds}с")
-            setSingleDurationField(pickers, workout.hours, "Часы") {
-                setSingleDurationField(pickers, workout.minutes, "Минуты") {
-                    setSingleDurationField(pickers, workout.seconds, "Секунды") {
+            // 🔧 FIX: pickers — это List, каждый NumberPicker отдельно
+            setSingleDurationField(pickers[0], workout.hours, "Часы") {
+                setSingleDurationField(pickers[1], workout.minutes, "Минуты") {
+                    setSingleDurationField(pickers[2], workout.seconds, "Секунды") {
                         handler.postDelayed({
                             val okBtn = rootInActiveWindow?.let {
                                 findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true)
@@ -913,7 +923,9 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             isRunning = false
         }
     }
+
     // ==================== ЭТАП 3: ПРИКРЕПЛЕНИЕ СКРИНШОТА КАРТЫ ====================
+
     private fun selectWorkoutDayInSimplaFeed() {
         if (!isRunning) return
         val workout = currentWorkout ?: return
@@ -1023,6 +1035,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
         return texts.joinToString(" | ")
     }
+
     private fun clickEditInPopupMenu(attempt: Int) {
         if (!isRunning) return
         val allRoots = getAllWindowRoots()
@@ -1176,16 +1189,29 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             isRunning = false
         }
     }
+
     // ==================== ПАРСИНГ И ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ====================
+
     private fun parseSamsungWorkoutDescription(desc: String): WorkoutData? {
         val distRegex = Regex("""(\d+[.,]\d+)\s*км""", RegexOption.IGNORE_CASE)
         val distMatch = distRegex.find(desc) ?: return null
-        val distanceKm = distMatch.groupValues.replace(',', '.').toDoubleOrNull() ?: return null
-        val timeRegex = Regex("""\b(?\d|2[0-3]):([0-5]\d)\b""")
+        // 🔧 FIX: groupValues — это List<String>, берём [1]
+        val distanceKm = distMatch.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
+
+        // 🔧 FIX: невалидная регулярка "(?\d|2[0-3])" — заменил на "([01]?\d|2[0-3])"
+        val timeRegex = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
         val timeMatch = timeRegex.find(desc) ?: return null
-        val startTime = String.format(Locale.US, "%02d:%02d", timeMatch.groupValues.toInt(), timeMatch.groupValues.toInt())
+        // 🔧 FIX: groupValues[1] и [2], а не groupValues.toInt()
+        val startTime = String.format(
+            Locale.US,
+            "%02d:%02d",
+            timeMatch.groupValues[1].toInt(),
+            timeMatch.groupValues[2].toInt()
+        )
+
         val (hours, minutes, seconds) = parseDurationRussian(desc)
         if (hours == 0 && minutes == 0 && seconds == 0) return null
+
         val parsedDate = parseRussianDateFromSamsung(desc)
         val type = when {
             desc.contains("Бег", ignoreCase = true) -> "Бег"
@@ -1212,9 +1238,10 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         var h = 0
         var m = 0
         var s = 0
-        Regex("""(\d+)\s*ч""").find(text)?.let { h = it.groupValues.toIntOrNull() ?: 0 }
-        Regex("""(\d+)\s*мин""").find(text)?.let { m = it.groupValues.toIntOrNull() ?: 0 }
-        Regex("""(\d+)\s*с""").find(text)?.let { s = it.groupValues.toIntOrNull() ?: 0 }
+        // 🔧 FIX: groupValues[1] вместо groupValues
+        Regex("""(\d+)\s*ч""").find(text)?.let { h = it.groupValues[1].toIntOrNull() ?: 0 }
+        Regex("""(\d+)\s*мин""").find(text)?.let { m = it.groupValues[1].toIntOrNull() ?: 0 }
+        Regex("""(\d+)\s*с""").find(text)?.let { s = it.groupValues[1].toIntOrNull() ?: 0 }
         return Triple(h, m, s)
     }
 
@@ -1235,14 +1262,17 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val dateRegex = Regex("""(\d{1,2})\s+(янв|фев|мар|апр|мая|май|июн|июл|авг|сен|окт|ноя|дек)[а-я]*""", RegexOption.IGNORE_CASE)
         val match = dateRegex.find(desc)
         if (match != null) {
-            val day = match.groupValues.toIntOrNull() ?: cal.get(Calendar.DAY_OF_MONTH)
-            val mKey = match.groupValues.lowercase(Locale("ru"))
+            // 🔧 FIX: groupValues[1] вместо groupValues
+            val day = match.groupValues[1].toIntOrNull() ?: cal.get(Calendar.DAY_OF_MONTH)
+            // 🔧 FIX: groupValues[2] вместо groupValues
+            val mKey = match.groupValues[2].lowercase(Locale("ru"))
             val monthIdx = months[mKey] ?: cal.get(Calendar.MONTH)
             var year = cal.get(Calendar.YEAR)
             if (monthIdx > cal.get(Calendar.MONTH) + 1) {
                 year -= 1
             }
-            return ParsedDate(day, monthIdx, year, "$day ${match.groupValues}")
+            // 🔧 FIX: match.value вместо "${match.groupValues}"
+            return ParsedDate(day, monthIdx, year, match.value)
         }
         return ParsedDate(cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH), cal.get(Calendar.YEAR), "Сегодня")
     }
@@ -1268,6 +1298,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             String.format(Locale.US, "%d:%02d", m, s)
         }
     }
+
     private fun findVerticalScrollableNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val dm = resources.displayMetrics
         val list = mutableListOf<AccessibilityNodeInfo>()
