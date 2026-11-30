@@ -8,7 +8,7 @@
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Samsung-to-Simpla — лог и инспектор"
+        android:text="Samsung-to-Simpla"
         android:textSize="20sp"
         android:textStyle="bold"
         android:paddingBottom="8dp" />
@@ -18,7 +18,26 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Режим инспектора (запись элементов)"
+        android:paddingBottom="4dp" />
+
+    <Switch
+        android:id="@+id/autoSaveSwitch"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Авто-сохранение в Simpla"
         android:paddingBottom="8dp" />
+
+    <Button
+        android:id="@+id/startSyncButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="🚀 ЗАПУСТИТЬ ПЕРЕНОС"
+        android:textSize="16sp"
+        android:textStyle="bold"
+        android:backgroundTint="#4CAF50"
+        android:textColor="#FFFFFF"
+        android:paddingBottom="8dp"
+        android:layout_marginBottom="8dp"/>
 
     <Button
         android:id="@+id/enableServiceButton"
@@ -27,7 +46,6 @@
         android:text="Включить службу Accessibility"
         android:paddingBottom="8dp" />
 
-    <!-- Блок с кнопками управления логом -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -49,14 +67,15 @@
             android:layout_weight="1"
             android:text="Поделиться"
             android:layout_marginStart="4dp"/>
+            
+        <Button
+            android:id="@+id/clearLogButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Очистить"
+            android:layout_marginStart="4dp"/>
     </LinearLayout>
-
-    <Button
-        android:id="@+id/clearLogButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Очистить лог"
-        android:paddingBottom="8dp" />
 
     <ScrollView
         android:id="@+id/scrollView"
