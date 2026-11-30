@@ -55,42 +55,41 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-   // 🔧 NEW: дамп всего дерева активного окна в лог
-fun dumpActiveWindowTree() {
-    val root = rootInActiveWindow
-    if (root == null) {
-        LogRepository.add("ДАМП: rootInActiveWindow == null")
-        return
+    fun dumpActiveWindowTree() {
+        val root = rootInActiveWindow
+        if (root == null) {
+            LogRepository.add("ДАМП: rootInActiveWindow == null")
+            return
+        }
+        LogRepository.add("=== ДАМП ДЕРЕВА (${root.packageName}) ===")
+        dumpNode(root, 0)
+        LogRepository.add("=== КОНЕЦ ДАМПА ===")
     }
-    LogRepository.add("=== ДАМП ДЕРЕВА (${root.packageName}) ===")
-    dumpNode(root, 0)
-    LogRepository.add("=== КОНЕЦ ДАМПА ===")
-}
 
-private fun dumpNode(node: AccessibilityNodeInfo, depth: Int) {
-    val indent = "  ".repeat(depth)
-    val rect = android.graphics.Rect()
-    node.getBoundsInScreen(rect)
-    val line = buildString {
-        append(indent)
-        append("└ ")
-        append(node.className?.toString()?.substringAfterLast('.') ?: "?")
-        node.viewIdResourceName?.let { append(" id=$it") }
-        node.text?.let { if (it.isNotEmpty()) append(" text=\"$it\"") }
-        node.contentDescription?.let { if (it.isNotEmpty()) append(" desc=\"$it\"") }
-        if (node.isClickable) append(" CLICKABLE")
-        append(" [${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
+    private fun dumpNode(node: AccessibilityNodeInfo, depth: Int) {
+        val indent = "  ".repeat(depth)
+        val rect = android.graphics.Rect()
+        node.getBoundsInScreen(rect)
+        val line = buildString {
+            append(indent)
+            append("└ ")
+            append(node.className?.toString()?.substringAfterLast('.') ?: "?")
+            node.viewIdResourceName?.let { append(" id=$it") }
+            node.text?.let { if (it.isNotEmpty()) append(" text=\"$it\"") }
+            node.contentDescription?.let { if (it.isNotEmpty()) append(" desc=\"$it\"") }
+            if (node.isClickable) append(" CLICKABLE")
+            append(" [${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
+        }
+        LogRepository.add(line)
+
+        if (depth > 25) return
+
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            dumpNode(child, depth + 1)
+        }
     }
-    LogRepository.add(line)
 
-    // Ограничиваем глубину, чтобы лог не взорвался
-    if (depth > 25) return
-
-    for (i in 0 until node.childCount) {
-        val child = node.getChild(i) ?: continue
-        dumpNode(child, depth + 1)
-    }
-}
     override fun onInterrupt() {
         LogRepository.add("Служба прервана")
     }
@@ -170,7 +169,7 @@ private fun dumpNode(node: AccessibilityNodeInfo, depth: Int) {
         if (attempt <= 15) {
             handler.postDelayed({ findLatestWorkout(attempt + 1) }, 1500)
         } else {
-            LogRepository.add("ОШИБКА: ничего не нашли — ни список тренировок, ни плашку 'Тренировки на этой неделе', ни вкладку 'Активность'. Включите инспектор и пришлите лог.")
+            LogRepository.add("ОШИБКА: ничего не нашли на главном экране Samsung Health.")
         }
     }
 
@@ -232,298 +231,237 @@ private fun dumpNode(node: AccessibilityNodeInfo, depth: Int) {
         }
     }
 
-    // 🔧 FIX: таймаут увеличен до 30 сек — экран предпросмотра Samsung Health грузится долго
     private fun clickMapGraphTab(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
 
-        val mapTab = rootNode.findAccessibilityNodeInfosByText("Карта/график")
-            ?: rootNode.findAccessibilityNodeInfosByText("Карта")
+        var mapTab = rootNode.findAccessibilityNodeInfosByText("Карта/график")
+        if (mapTab.isNullOrEmpty()) {
+            mapTab = rootNode.findAccessibilityNodeInfosByText("Карта")
+        }
 
         if (!mapTab.isNullOrEmpty()) {
             LogRepository.add("Нашли вкладку 'Карта'. Нажимаем...")
-            var clickableNode: AccessibilityNodeInfo? = mapTab[0]
-            while (clickableNode != null && !clickableNode.isClickable) {
-                clickableNode = clickableNode.parent
-            }
-            if (clickableNode != null) clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            else mapTab[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-
-            handler.postDelayed({ clickSaveImageButton(1) }, 2000)
+            performClickUpwards(mapTab[0])
+            handler.postDelayed({ clickSaveImageButton(1) }, 2500)
         } else if (attempt <= 30) {
             if (attempt % 5 == 0) {
                 LogRepository.add("Ждем появления вкладки 'Карта/график' ($attempt/30)")
             }
             handler.postDelayed({ clickMapGraphTab(attempt + 1) }, 1000)
         } else {
-            LogRepository.add("Вкладка 'Карта' не найдена за 30 сек. Жмем 'Сохранить'.")
+            LogRepository.add("Вкладка 'Карта' не найдена за 30 сек. Пробуем сохранить так.")
             clickSaveImageButton(1)
         }
     }
 
-    // 🔧 FIX: таймаут увеличен до 20 сек
     private fun clickSaveImageButton(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
 
-        var success = false
-
-        val saveBtnText = rootNode.findAccessibilityNodeInfosByText("Сохранить")
-        if (!saveBtnText.isNullOrEmpty()) {
-            for (node in saveBtnText) {
-                success = performClickUpwards(node)
-                if (success) break
-            }
-        }
-
-        if (!success) {
-            val saveBtnDesc = rootNode.findAccessibilityNodeInfosByText("Сохранить изображение")
-            if (!saveBtnDesc.isNullOrEmpty()) {
-                for (node in saveBtnDesc) {
-                    success = performClickUpwards(node)
-                    if (success) break
-                }
-            }
-        }
-
-        if (!success) {
-            val cancelBtn = rootNode.findAccessibilityNodeInfosByText("Отмена")
-            if (!cancelBtn.isNullOrEmpty()) {
-                val parent = cancelBtn[0].parent
-                if (parent != null) {
-                    for (i in 0 until parent.childCount) {
-                        val child = parent.getChild(i)
-                        if (child != null && (child.text?.contains("Сохранить") == true || child.contentDescription?.contains("Сохранить") == true)) {
-                            success = performClickUpwards(child)
-                            if (success) break
-                        }
-                    }
-                }
-            }
-        }
-
-        if (success) {
-            LogRepository.add("УСПЕХ! Нажали 'Сохранить'. Ждем 3 секунды...")
-            handler.postDelayed({ openSimpla() }, 3000)
-        } else if (attempt <= 20) {
-            if (attempt % 5 == 0) {
-                LogRepository.add("Ждем появления кнопки 'Сохранить' ($attempt/20)")
-            }
-            handler.postDelayed({ clickSaveImageButton(attempt + 1) }, 1000)
-        } else {
-            LogRepository.add("ОШИБКА: Кнопка 'Сохранить' так и не появилась. Идем в Simpla без фото.")
-            openSimpla()
-        }
-    }
-
-    private fun performClickUpwards(node: AccessibilityNodeInfo): Boolean {
-        var clickableNode: AccessibilityNodeInfo? = node
-        while (clickableNode != null) {
-            if (clickableNode.isClickable) {
-                return clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            }
-            clickableNode = clickableNode.parent
-        }
-        return false
-    }
-
-    private fun openSimpla() {
-        LogRepository.add("Сброс открытых окон перед запуском Simpla...")
-        resetApps {
-            LogRepository.add("Открываем Simpla...")
-            val intent = packageManager.getLaunchIntentForPackage("com.simplerun.app")
-            if (intent != null) {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                startActivity(intent)
-                handler.postDelayed({ clickMyDayTab(1) }, 3000)
-            } else {
-                LogRepository.add("ОШИБКА: Simpla не найден (com.simplerun.app)!")
-            }
-        }
-    }
-
-    private fun clickMyDayTab(attempt: Int) {
-        val rootNode = rootInActiveWindow
-        if (rootNode == null) {
-            if (attempt <= 10) handler.postDelayed({ clickMyDayTab(attempt + 1) }, 1000)
-            else LogRepository.add("ОШИБКА: rootInActiveWindow == null при поиске 'Мой день'")
-            return
-        }
-
-        val byText = rootNode.findAccessibilityNodeInfosByText("Мой день")
-        if (!byText.isNullOrEmpty()) {
-            LogRepository.add("Нашли 'Мой день' по тексту (${byText.size} шт). Нажимаем...")
-            for (node in byText) {
-                if (performClickUpwards(node)) {
-                    LogRepository.add("Кликнули 'Мой день'. Ждем 2 сек...")
-                    handler.postDelayed({ clickAddWorkoutButton(1) }, 2000)
-                    return
-                }
-            }
-            LogRepository.add("'Мой день' найден по тексту, но клик не удался — пробуем по contentDescription")
-        }
-
-        val byDesc = findByContentDescriptionContains(rootNode, "Мой день")
-        if (byDesc != null) {
-            LogRepository.add("Нашли 'Мой день' по contentDescription. Нажимаем...")
-            if (performClickUpwards(byDesc)) {
-                handler.postDelayed({ clickAddWorkoutButton(1) }, 2000)
-                return
-            }
-        }
-
-        if (attempt <= 10) {
-            LogRepository.add("Ждем 'Мой день' ($attempt/10), пакет: ${rootNode.packageName}")
-            handler.postDelayed({ clickMyDayTab(attempt + 1) }, 1000)
-        } else {
-            LogRepository.add("ОШИБКА: кнопка 'Мой день' не найдена. Включите инспектор, откройте Simpla, нажмите 'Мой день' и пришлите viewId/text/desc из лога — сделаю точный селектор.")
-        }
-    }
-
-    private fun findByContentDescriptionContains(root: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
-        val desc = root.contentDescription?.toString() ?: ""
-        if (desc.contains(query, ignoreCase = true)) return root
-        for (i in 0 until root.childCount) {
-            val child = root.getChild(i) ?: continue
-            val found = findByContentDescriptionContains(child, query)
-            if (found != null) return found
-        }
-        return null
-    }
-
-    private fun clickAddWorkoutButton(attempt: Int) {
-        val rootNode = rootInActiveWindow ?: return
-        val btnMore = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/btnMore")
-
-        if (!btnMore.isNullOrEmpty()) {
-            LogRepository.add("Нашли btnMore. Нажимаем...")
-            btnMore[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            handler.postDelayed({ findAddCompleted(1) }, 1500)
-        } else if (attempt <= 10) {
-            LogRepository.add("Ждем btnMore на 'Мой день' ($attempt/10)")
-            handler.postDelayed({ clickAddWorkoutButton(attempt + 1) }, 1000)
-        } else {
-            LogRepository.add("ОШИБКА: btnMore не найден на экране 'Мой день'. Включите инспектор и пришлите лог с этого экрана (нажмите ту самую кнопку '...'/'добавить', что вы нажимаете руками).")
-        }
-    }
-
-    private fun findAddCompleted(attempt: Int) {
-        val rootNode = rootInActiveWindow ?: return
-        val chAdd = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/chAddCompleted")
-
-        if (!chAdd.isNullOrEmpty()) {
-            LogRepository.add("Нашли кнопку добавления. Нажимаем...")
-            chAdd[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            handler.postDelayed({ fillForm() }, 2000)
-        } else if (attempt <= 5) {
-            LogRepository.add("Ждем кнопку добавления в Simpla ($attempt/5)")
-            handler.postDelayed({ findAddCompleted(attempt + 1) }, 1000)
-        } else {
-            LogRepository.add("ОШИБКА: Кнопка добавления (chAddCompleted) не найдена.")
-        }
-    }
-
-    private fun fillForm() {
-        val rootNode = rootInActiveWindow ?: return
-
-        val fields = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/etValue")
-        if (!fields.isNullOrEmpty()) {
-            LogRepository.add("Нашли ${fields.size} полей etValue. Первое заполняем как дистанцию: $workoutDistance")
-            val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutDistance) }
-            fields[0].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        } else {
-            LogRepository.add("ОШИБКА: поля etValue не найдены — дистанция не введена")
-        }
-
-        val timeField = rootNode.findAccessibilityNodeInfosByText("Время")
-        if (!timeField.isNullOrEmpty() && performClickUpwards(timeField[0])) {
-            LogRepository.add("Открываем поле 'Время'...")
-            handler.postDelayed({ fillTimePicker() }, 1500)
-        } else {
-            LogRepository.add("Не нашли поле 'Время', пропускаем ввод времени")
-            clickSaveAndReopen()
-        }
-    }
-
-    private fun fillTimePicker() {
-        val rootNode = rootInActiveWindow ?: return
-        try {
-            val hourField = rootNode.findAccessibilityNodeInfosByViewId("android:id/input_hour")
-            val minField = rootNode.findAccessibilityNodeInfosByViewId("android:id/input_minute")
-
-            if (!hourField.isNullOrEmpty() && !minField.isNullOrEmpty()) {
-                val argsH = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutTimeHours) }
-                hourField[0].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsH)
-
-                val argsM = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutTimeMinutes) }
-                minField[0].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsM)
-
-                LogRepository.add("Ввели время: $workoutTimeHours:$workoutTimeMinutes")
-
-                val okBtn = rootNode.findAccessibilityNodeInfosByViewId("android:id/button1")
-                if (!okBtn.isNullOrEmpty()) okBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                else performGlobalAction(GLOBAL_ACTION_BACK)
-            } else {
-                LogRepository.add("ОШИБКА: поля времени (input_hour/input_minute) не найдены. Возможно, время вводится другим способом — пришлите лог инспектора с экрана выбора времени.")
-            }
-        } catch (e: Exception) {
-            LogRepository.add("ОШИБКА ввода времени: ${e.message}")
-        }
-        handler.postDelayed({ clickSaveAndReopen() }, 1500)
-    }
-
-    private fun clickSaveAndReopen(attempt: Int = 1) {
-        val rootNode = rootInActiveWindow ?: return
-        val saveBtn = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/save")
-        if (!saveBtn.isNullOrEmpty()) {
-            saveBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            LogRepository.add("Нажали СОХРАНИТЬ. Ждем возврата в список...")
-            handler.postDelayed({ findCreatedWorkoutInList(1) }, 3000)
-        } else if (attempt <= 5) {
-            LogRepository.add("Ждем кнопку save ($attempt/5)")
-            handler.postDelayed({ clickSaveAndReopen(attempt + 1) }, 1000)
-        } else {
-            LogRepository.add("ОШИБКА: кнопка save не найдена. Включите инспектор и пришлите лог с экрана редактирования тренировки.")
-        }
-    }
-
-    private fun findCreatedWorkoutInList(attempt: Int) {
-        val rootNode = rootInActiveWindow ?: return
-
-        val textNodes = rootNode.findAccessibilityNodeInfosByText(workoutDistance)
-        if (!textNodes.isNullOrEmpty()) {
-            var clickableNode: AccessibilityNodeInfo? = textNodes[0]
-            while (clickableNode != null && !clickableNode.isClickable) {
-                clickableNode = clickableNode.parent
-            }
-            if (clickableNode != null) {
-                clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                LogRepository.add("Открыли тренировку на редактирование.")
-                handler.postDelayed({ scrollAndFindPhoto(1) }, 2000)
-                return
-            }
-        }
-
-        if (attempt <= 10) {
-            LogRepository.add("Ждем тренировку в списке по '$workoutDistance' ($attempt/10)")
-            handler.postDelayed({ findCreatedWorkoutInList(attempt + 1) }, 1500)
-        } else {
-            LogRepository.add("ОШИБКА: созданная тренировка не найдена в списке по '$workoutDistance'. Возможно, Simpla отображает дистанцию в другом формате (например, '5,00' или '5.0 км'). Пришлите лог инспектора с этого экрана.")
-        }
-    }
-
-    private fun scrollAndFindPhoto(attempt: Int) {
-        val rootNode = rootInActiveWindow ?: return
-        val photoBtn = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/cvTrainingImage")
-
-        if (!photoBtn.isNullOrEmpty()) {
-            LogRepository.add("Кнопка фото найдена! Нажимаем...")
-            photoBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            LogRepository.add("ОТКРЫЛАСЬ ГАЛЕРЕЯ. ЖДУ ВАШ ЛОГ ИНСПЕКТОРА С ЭКРАНА ГАЛЕРЕИ!")
-        } else if (attempt <= 8) {
-            LogRepository.add("Кнопка фото не видна. Прокручиваем...")
-            rootNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            handler.postDelayed({ scrollAndFindPhoto(attempt + 1) }, 1000)
-        } else {
-            LogRepository.add("ОШИБКА: кнопка фото (cvTrainingImage) не найдена после 8 прокруток. Включите инспектор и пришлите лог с экрана редактирования тренировки (низ экрана).")
-        }
-    }
+        val saveNode = findNodeByTextOrDescContains(rootNode, "Сохранить")
+        if (saveNode != null && performClickUpwards(saveNode)) {
+            LogRepository.add("УСПЕХ! Нашли и нажали 'Сохранить'. Ждем 3 секунды...")
+handler.postDelayed({ openSimpla() }, 3000)
+return
+}
+if (attempt <= 15) {
+if (attempt % 5 == 0) {
+LogRepository.add("Ждем появления кнопки 'Сохранить' ($attempt/15)")
+}
+handler.postDelayed({ clickSaveImageButton(attempt + 1) }, 1000)
+} else {
+val visibleTexts = mutableListOf()
+collectVisibleTexts(rootNode, visibleTexts)
+LogRepository.add("ОШИБКА: 'Сохранить' не найдена. Видимые надписи на экране: ${visibleTexts.joinToString(" | ")}")
+openSimpla()
+}
+}
+private fun findNodeByTextOrDescContains(node: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
+val text = node.text?.toString() ?: ""
+val desc = node.contentDescription?.toString() ?: ""
+if (text.contains(query, ignoreCase = true) || desc.contains(query, ignoreCase = true)) {
+return node
+}
+for (i in 0 until node.childCount) {
+val child = node.getChild(i) ?: continue
+val found = findNodeByTextOrDescContains(child, query)
+if (found != null) return found
+}
+return null
+}
+private fun collectVisibleTexts(node: AccessibilityNodeInfo, list: MutableList) {
+val text = node.text?.toString()?.trim()
+val desc = node.contentDescription?.toString()?.trim()
+if (!text.isNullOrEmpty()) list.add("T:$text")
+if (!desc.isNullOrEmpty()) list.add("D:$desc")
+for (i in 0 until node.childCount) {
+val child = node.getChild(i) ?: continue
+collectVisibleTexts(child, list)
+}
+}
+private fun performClickUpwards(node: AccessibilityNodeInfo): Boolean {
+var clickableNode: AccessibilityNodeInfo? = node
+while (clickableNode != null) {
+if (clickableNode.isClickable) {
+return clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+}
+clickableNode = clickableNode.parent
+}
+return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+}
+private fun openSimpla() {
+LogRepository.add("Сброс открытых окон перед запуском Simpla...")
+resetApps {
+LogRepository.add("Открываем Simpla...")
+val intent = packageManager.getLaunchIntentForPackage("com.simplerun.app")
+if (intent != null) {
+intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+startActivity(intent)
+handler.postDelayed({ clickMyDayTab(1) }, 3000)
+} else {
+LogRepository.add("ОШИБКА: Simpla не найден (com.simplerun.app)!")
+}
+}
+}
+private fun clickMyDayTab(attempt: Int) {
+val rootNode = rootInActiveWindow
+if (rootNode == null) {
+if (attempt <= 10) handler.postDelayed({ clickMyDayTab(attempt + 1) }, 1000)
+else LogRepository.add("ОШИБКА: rootInActiveWindow == null при поиске 'Мой день'")
+return
+}
+val myDayById = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/main_my_day_events")
+if (!myDayById.isNullOrEmpty()) {
+LogRepository.add("Нашли вкладку 'Мой день' по ID. Нажимаем...")
+performClickUpwards(myDayById[0])
+handler.postDelayed({ findAddCompleted(1) }, 2000)
+return
+}
+val byText = rootNode.findAccessibilityNodeInfosByText("Мой день")
+if (!byText.isNullOrEmpty()) {
+for (node in byText) {
+if (performClickUpwards(node)) {
+LogRepository.add("Кликнули 'Мой день' по тексту. Ждем 2 сек...")
+handler.postDelayed({ findAddCompleted(1) }, 2000)
+return
+}
+}
+}
+if (attempt <= 10) {
+LogRepository.add("Ждем 'Мой день' ($attempt/10)")
+handler.postDelayed({ clickMyDayTab(attempt + 1) }, 1000)
+} else {
+LogRepository.add("ОШИБКА: вкладка 'Мой день' не найдена.")
+}
+}
+private fun findAddCompleted(attempt: Int) {
+val rootNode = rootInActiveWindow ?: return
+val chAdd = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/chAddCompleted")
+if (!chAdd.isNullOrEmpty()) {
+LogRepository.add("Нашли кнопку '+' (chAddCompleted). Нажимаем...")
+performClickUpwards(chAdd[0])
+handler.postDelayed({ fillForm() }, 2000)
+} else if (attempt <= 8) {
+LogRepository.add("Ждем кнопку '+' в Simpla ($attempt/8)")
+handler.postDelayed({ findAddCompleted(attempt + 1) }, 1000)
+} else {
+LogRepository.add("ОШИБКА: Кнопка '+' (chAddCompleted) не найдена.")
+}
+}
+private fun fillForm() {
+val rootNode = rootInActiveWindow ?: return
+val fields = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/etValue")
+if (!fields.isNullOrEmpty()) {
+LogRepository.add("Нашли ${fields.size} полей etValue. Первое заполняем как дистанцию: $workoutDistance")
+val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutDistance) }
+fields[0].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+} else {
+LogRepository.add("ОШИБКА: поля etValue не найдены — дистанция не введена")
+}
+val timeField = rootNode.findAccessibilityNodeInfosByText("Время")
+if (!timeField.isNullOrEmpty() && performClickUpwards(timeField[0])) {
+LogRepository.add("Открываем поле 'Время'...")
+handler.postDelayed({ fillTimePicker() }, 1500)
+} else {
+LogRepository.add("Не нашли поле 'Время', пропускаем ввод времени")
+clickSaveAndReopen()
+}
+}
+private fun fillTimePicker() {
+val rootNode = rootInActiveWindow ?: return
+try {
+val hourField = rootNode.findAccessibilityNodeInfosByViewId("android:id/input_hour")
+val minField = rootNode.findAccessibilityNodeInfosByViewId("android:id/input_minute")
+if (!hourField.isNullOrEmpty() && !minField.isNullOrEmpty()) {
+val argsH = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutTimeHours) }
+hourField[0].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsH)
+val argsM = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutTimeMinutes) }
+minField[0].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsM)
+LogRepository.add("Ввели время: $workoutTimeHours:$workoutTimeMinutes")
+val okBtn = rootNode.findAccessibilityNodeInfosByViewId("android:id/button1")
+if (!okBtn.isNullOrEmpty()) okBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
+else performGlobalAction(GLOBAL_ACTION_BACK)
+} else {
+LogRepository.add("ОШИБКА: поля времени (input_hour/input_minute) не найдены.")
+}
+} catch (e: Exception) {
+LogRepository.add("ОШИБКА ввода времени: ${e.message}")
+}
+handler.postDelayed({ clickSaveAndReopen() }, 1500)
+}
+private fun clickSaveAndReopen(attempt: Int = 1) {
+val rootNode = rootInActiveWindow ?: return
+val saveBtn = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/save")
+if (!saveBtn.isNullOrEmpty()) {
+performClickUpwards(saveBtn[0])
+LogRepository.add("Нажали СОХРАНИТЬ. Ждем возврата в список...")
+handler.postDelayed({ findCreatedWorkoutInList(1) }, 3000)
+} else if (attempt <= 5) {
+LogRepository.add("Ждем кнопку save ($attempt/5)")
+handler.postDelayed({ clickSaveAndReopen(attempt + 1) }, 1000)
+} else {
+LogRepository.add("ОШИБКА: кнопка save не найдена.")
+}
+}
+private fun findCreatedWorkoutInList(attempt: Int) {
+val rootNode = rootInActiveWindow ?: return
+val textNodes = rootNode.findAccessibilityNodeInfosByText(workoutDistance)
+if (!textNodes.isNullOrEmpty()) {
+if (performClickUpwards(textNodes[0])) {
+LogRepository.add("Открыли тренировку на редактирование.")
+handler.postDelayed({ scrollAndFindPhoto(1) }, 2000)
+return
+}
+}
+if (attempt <= 10) {
+LogRepository.add("Ждем тренировку в списке по '$workoutDistance' ($attempt/10)")
+handler.postDelayed({ findCreatedWorkoutInList(attempt + 1) }, 1500)
+} else {
+LogRepository.add("ОШИБКА: созданная тренировка не найдена в списке по '$workoutDistance'.")
+}
+}
+private fun scrollAndFindPhoto(attempt: Int) {
+val rootNode = rootInActiveWindow ?: return
+val photoBtn = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/cvTrainingImage")
+if (!photoBtn.isNullOrEmpty()) {
+LogRepository.add("Кнопка фото найдена! Нажимаем...")
+performClickUpwards(photoBtn[0])
+LogRepository.add("ОТКРЫЛАСЬ ГАЛЕРЕЯ. ЖДУ ВАШ ЛОГ ИНСПЕКТОРА С ЭКРАНА ГАЛЕРЕИ!")
+} else if (attempt <= 8) {
+LogRepository.add("Кнопка фото не видна. Прокручиваем...")
+val scrollable = findScrollableNode(rootNode) ?: rootNode
+scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+handler.postDelayed({ scrollAndFindPhoto(attempt + 1) }, 1000)
+} else {
+LogRepository.add("ОШИБКА: кнопка фото (cvTrainingImage) не найдена после 8 прокруток.")
+}
+}
+private fun findScrollableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+if (node.isScrollable) return node
+for (i in 0 until node.childCount) {
+val child = node.getChild(i) ?: continue
+val found = findScrollableNode(child)
+if (found != null) return found
+}
+return null
+}
 }
