@@ -1,6 +1,7 @@
 package com.example.workoutsync
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context // <-- ДОБАВЛЕНА ЭТА СТРОКА
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -164,7 +165,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             LogRepository.add("Нашли кнопку 'Поделиться'. Нажимаем...")
             shareBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
             
-            // Ждем открытия меню с выбором "Карта/график"
             handler.postDelayed({ clickMapGraphTab(1) }, 2000)
             
         } else if (attempt <= 5) {
@@ -189,7 +189,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             handler.postDelayed({ clickMapGraphTab(attempt + 1) }, 1000)
         } else {
             LogRepository.add("ОШИБКА: Не нашли 'Карта/график'. Возможно, вкладка уже активна.")
-            clickSaveImageButton(1) // Пробуем сразу нажать сохранить
+            clickSaveImageButton(1)
         }
     }
 
@@ -209,8 +209,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             if (clickableNode != null) clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             else targetBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
 
-            LogRepository.add("Картинка сохраняется в галерею. Ждем 3 секунды и идем в Simpla...")
-            // Даем время системе сохранить фото и закрыть меню
+            LogRepository.add("Картинка сохраняется. Ждем 3 секунды и идем в Simpla...")
             handler.postDelayed({ openSimpla() }, 3000)
 
         } else if (attempt <= 5) {
@@ -329,7 +328,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (!photoBtn.isNullOrEmpty()) {
             LogRepository.add("Кнопка фото найдена! Нажимаем...")
             photoBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            LogRepository.add("ОТКРЫЛАСЬ ГАЛЕРЕЯ. СДЕЛАЙТЕ ФОТО ЛОГА ИНСПЕКТОРА!")
+            LogRepository.add("ОТКРЫЛАСЬ ГАЛЕРЕЯ. ЖДУ ВАШ ЛОГ ИНСПЕКТОРА С ЭКРАНА ГАЛЕРЕИ!")
         } else if (attempt <= 6) {
             LogRepository.add("Кнопка фото не видна. Прокручиваем...")
             rootNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
