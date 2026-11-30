@@ -1,7 +1,7 @@
 package com.example.workoutsync
 
 import android.accessibilityservice.AccessibilityService
-import android.content.Context // <-- ДОБАВЛЕНА ЭТА СТРОКА
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -111,7 +111,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
 
         if (attempt <= 15) {
-            LogRepository.add("Ждем загрузки (попытка $attempt)...")
             handler.postDelayed({ findLatestWorkout(attempt + 1) }, 1500)
         }
     }
@@ -125,7 +124,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (clickableNode != null) clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         else node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         
-        handler.postDelayed({ findLatestWorkout(attempt + 1) }, 2000)
+        handler.postDelayed({ findLatestWorkout(attempt + 1) }, 2500)
     }
 
     private fun processWorkout(workoutNode: AccessibilityNodeInfo) {
@@ -145,9 +144,10 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
             LogRepository.add("Данные: $workoutType, $workoutDistance км, $workoutTimeHours ч $workoutTimeMinutes мин")
             
-            LogRepository.add("Открываем детали тренировки...")
+            LogRepository.add("Открываем детали тренировки. Ждем загрузки карты...")
             workoutNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             
+            // Начинаем проверять наличие кнопки "Поделиться" каждую секунду
             handler.postDelayed({ clickShareButton(1) }, 3000)
             
         } catch (e: Exception) {
@@ -162,16 +162,18 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val shareBtn = rootNode.findAccessibilityNodeInfosByViewId("com.sec.android.app.shealth:id/exercise_workout_result_share_button")
         
         if (!shareBtn.isNullOrEmpty()) {
-            LogRepository.add("Нашли кнопку 'Поделиться'. Нажимаем...")
+            LogRepository.add("Экран загрузился! Нашли кнопку 'Поделиться'. Нажимаем...")
             shareBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
             
-            handler.postDelayed({ clickMapGraphTab(1) }, 2000)
+            // Ждем 3 секунды, чтобы меню выехало
+            handler.postDelayed({ clickMapGraphTab(1) }, 3000)
             
-        } else if (attempt <= 5) {
-            LogRepository.add("Ждем загрузки экрана тренировки (попытка $attempt)...")
+        } else if (attempt <= 15) {
+            // Если кнопки нет, значит экран еще грузится. Ждем 1 секунду и проверяем снова
+            LogRepository.add("Телефон думает... Ждем появления кнопки 'Поделиться' ($attempt/15)")
             handler.postDelayed({ clickShareButton(attempt + 1) }, 1000)
         } else {
-            LogRepository.add("Кнопка 'Поделиться' не найдена. Пробуем прокрутить вниз...")
+            LogRepository.add("ОШИБКА: Кнопка 'Поделиться' так и не появилась. Пробуем прокрутить вниз...")
             rootNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             handler.postDelayed({ clickShareButton(1) }, 1000)
         }
@@ -179,40 +181,60 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     private fun clickMapGraphTab(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
+        
         val mapTab = rootNode.findAccessibilityNodeInfosByText("Карта/график")
+            ?: rootNode.findAccessibilityNodeInfosByText("Карта")
 
         if (!mapTab.isNullOrEmpty()) {
-            LogRepository.add("Нашли вкладку 'Карта/график'. Нажимаем...")
-            mapTab[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            LogRepository.add("Нашли вкладку 'Карта'. Нажимаем...")
+            var clickableNode: AccessibilityNodeInfo? = mapTab[0]
+            while (clickableNode != null && !clickableNode.isClickable) {
+                clickableNode = clickableNode.parent
+            }
+            if (clickableNode != null) clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            else mapTab[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            
             handler.postDelayed({ clickSaveImageButton(1) }, 2000)
-        } else if (attempt <= 5) {
+        } else if (attempt <= 10) {
+            LogRepository.add("Ждем появления вкладки 'Карта/график' ($attempt/10)")
             handler.postDelayed({ clickMapGraphTab(attempt + 1) }, 1000)
         } else {
-            LogRepository.add("ОШИБКА: Не нашли 'Карта/график'. Возможно, вкладка уже активна.")
+            LogRepository.add("Вкладка 'Карта' не найдена. Жмем 'Сохранить' (возможно, она уже активна).")
             clickSaveImageButton(1)
         }
     }
 
     private fun clickSaveImageButton(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
+        
         val saveBtnText = rootNode.findAccessibilityNodeInfosByText("Сохранить")
-        val saveBtnDesc = rootNode.findAccessibilityNodeInfosByText("Сохранить изображение")
-
-        val targetBtn = saveBtnText?.firstOrNull() ?: saveBtnDesc?.firstOrNull()
-
-        if (targetBtn != null) {
-            LogRepository.add("Нашли кнопку 'Сохранить'. Нажимаем...")
-            var clickableNode: AccessibilityNodeInfo? = targetBtn
-            while (clickableNode != null && !clickableNode.isClickable) {
-                clickableNode = clickableNode.parent
+        
+        if (!saveBtnText.isNullOrEmpty()) {
+            LogRepository.add("Нашли кнопку 'Сохранить'. Пытаемся нажать...")
+            
+            var success = false
+            for (node in saveBtnText) {
+                var clickableNode: AccessibilityNodeInfo? = node
+                while (clickableNode != null) {
+                    if (clickableNode.isClickable) {
+                        success = clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        break
+                    }
+                    clickableNode = clickableNode.parent
+                }
+                if (success) break
             }
-            if (clickableNode != null) clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            else targetBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
 
-            LogRepository.add("Картинка сохраняется. Ждем 3 секунды и идем в Simpla...")
-            handler.postDelayed({ openSimpla() }, 3000)
+            if (success) {
+                LogRepository.add("Нажали 'Сохранить'. Картинка сохраняется (ждем 3 секунды)...")
+                handler.postDelayed({ openSimpla() }, 3000)
+            } else {
+                LogRepository.add("ОШИБКА: Текст 'Сохранить' есть, но клик не сработал. Идем в Simpla.")
+                openSimpla()
+            }
 
-        } else if (attempt <= 5) {
+        } else if (attempt <= 10) {
+            LogRepository.add("Ждем появления кнопки 'Сохранить' ($attempt/10)")
             handler.postDelayed({ clickSaveImageButton(attempt + 1) }, 1000)
         } else {
             LogRepository.add("ОШИБКА: Кнопка 'Сохранить' не найдена. Идем в Simpla без фото.")
@@ -243,7 +265,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                     handler.postDelayed({ fillForm() }, 2000)
                 }
             }, 1500)
-        } else if (attempt <= 5) {
+        } else if (attempt <= 10) {
+            LogRepository.add("Ждем загрузки Simpla ($attempt/10)")
             handler.postDelayed({ clickAddWorkoutButton(attempt + 1) }, 1000)
         }
     }
@@ -316,7 +339,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 LogRepository.add("Открыли тренировку на редактирование.")
                 handler.postDelayed({ scrollAndFindPhoto(1) }, 2000)
             }
-        } else if (attempt <= 5) {
+        } else if (attempt <= 10) {
+            LogRepository.add("Ждем появления тренировки в списке ($attempt/10)")
             handler.postDelayed({ findCreatedWorkoutInList(attempt + 1) }, 1500)
         }
     }
@@ -329,7 +353,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             LogRepository.add("Кнопка фото найдена! Нажимаем...")
             photoBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
             LogRepository.add("ОТКРЫЛАСЬ ГАЛЕРЕЯ. ЖДУ ВАШ ЛОГ ИНСПЕКТОРА С ЭКРАНА ГАЛЕРЕИ!")
-        } else if (attempt <= 6) {
+        } else if (attempt <= 8) {
             LogRepository.add("Кнопка фото не видна. Прокручиваем...")
             rootNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             handler.postDelayed({ scrollAndFindPhoto(attempt + 1) }, 1000)
