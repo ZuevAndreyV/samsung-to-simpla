@@ -73,7 +73,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         LogRepository.add("⚠️ Служба прервана системой")
     }
 
-    // >>> ИСПРАВЛЕНИЕ #4: метод, который вызывает MainActivity
     fun startAutomation() {
         val prefs = getSharedPreferences("workout_sync_prefs", Context.MODE_PRIVATE)
         val days = prefs.getInt("sync_days_period", 2)
@@ -97,7 +96,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         LogRepository.add("🛑 Перенос остановлен пользователем")
     }
 
-    // >>> ИСПРАВЛЕНИЕ #5: метод дампа дерева для long-press на логе
     fun dumpActiveWindowTree() {
         val root = rootInActiveWindow ?: run {
             LogRepository.add("⚠️ Дерево недоступно (rootInActiveWindow == null)")
@@ -110,7 +108,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             val rect = Rect()
             node.getBoundsInScreen(rect)
             val indent = "  ".repeat(depth)
-            sb.append("${indent}${node.className} | id=${node.viewIdResourceName} | text='${node.text}' | bounds=$rect\n")
+            sb.append("${indent}${node.className} | id=${node.viewIdResourceName} | text='${node.text}' | desc='${node.contentDescription}' | bounds=$rect\n")
             for (i in 0 until node.childCount) {
                 dump(node.getChild(i), depth + 1)
             }
@@ -125,7 +123,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         currentWorkout = null
         LogRepository.add("🔄 Новый цикл: открываю Samsung Health...")
         launchAppClean("com.sec.android.app.shealth")
-        handler.postDelayed({ openSamsungActivityTab() }, 2500)
+        handler.postDelayed({ openSamsungActivityTab(0) }, 2500)
     }
 
     private fun launchAppClean(packageName: String) {
@@ -145,16 +143,68 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     }
 
     // ==================== ЭТАП 1: SAMSUNG HEALTH ====================
-    private fun openSamsungActivityTab() {
+    private fun openSamsungActivityTab(attempt: Int) {
         if (!isRunning) return
-        val root = rootInActiveWindow ?: return retry({ openSamsungActivityTab() })
-        val activityTab = findNodeByText(root, "Активность", exact = true)
-            ?: findNodeByText(root, "Фитнес", exact = true)
-        if (activityTab != null) {
-            clickNodeOrParent(activityTab)
-            LogRepository.add("📂 Открыта вкладка Активность")
+        val root = rootInActiveWindow ?: return retry({ openSamsungActivityTab(attempt) })
+
+        val dm = resources.displayMetrics
+        val topMinY = (dm.heightPixels * 0.12f).toInt()
+        val topMaxY = (dm.heightPixels * 0.26f).toInt()
+
+        val allNodes = mutableListOf<AccessibilityNodeInfo>()
+        collectAllNodes(root, allNodes)
+
+        // 1. Поиск кнопки активности по тексту или contentDescription строго в верхней панели категорий
+        val activityKeywords = listOf("Активность", "Тренировки", "Activity", "Exercise")
+        val topActivityNode = allNodes.firstOrNull { node ->
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val isInTopBar = rect.top >= topMinY && rect.bottom <= topMaxY && rect.width() > 20 && rect.height() > 20
+            if (!isInTopBar) return@firstOrNull false
+
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            activityKeywords.any { kw ->
+                text.equals(kw, ignoreCase = true) || desc.contains(kw, ignoreCase = true)
+            }
+        }
+
+        if (topActivityNode != null) {
+            clickNodeOrParent(topActivityNode)
+            LogRepository.add("📂 Открыта верхняя вкладка Активность (по описанию)")
             handler.postDelayed({ openWorkoutsCard() }, 1500)
+            return
+        }
+
+        // 2. Резервный поиск по позиции: вторая иконка слева в верхнем ряду категорий (бегущий человечек)
+        val topBarIcons = allNodes.filter { node ->
+            if (!node.isClickable) return@filter false
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            rect.top >= topMinY &&
+                rect.bottom <= topMaxY &&
+                rect.width() in 50..260 &&
+                rect.height() in 50..260
+        }.sortedBy { node ->
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            rect.left
+        }
+
+        if (topBarIcons.size >= 3) {
+            val secondIcon = topBarIcons[1]
+            val rect = Rect()
+            secondIcon.getBoundsInScreen(rect)
+            clickNodeOrParent(secondIcon)
+            LogRepository.add("📂 Открыта 2-я иконка верхней панели (Активность, x=${rect.centerX()}, y=${rect.centerY()})")
+            handler.postDelayed({ openWorkoutsCard() }, 1500)
+            return
+        }
+
+        if (attempt < 4) {
+            handler.postDelayed({ openSamsungActivityTab(attempt + 1) }, 900)
         } else {
+            LogRepository.add("⚠️ Верхняя панель категорий не найдена, ищу карточку тренировок напрямую")
             openWorkoutsCard()
         }
     }
@@ -754,7 +804,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (attempt < 4) {
             handler.postDelayed({ clickGallerySource(attempt + 1) }, 700)
         } else {
-            LogRepository.add("❌ Пункт «Галерея» не найден")
+            LogRepository.add("❌ Пункт «Галерея» не найдена")
             isRunning = false
         }
     }
