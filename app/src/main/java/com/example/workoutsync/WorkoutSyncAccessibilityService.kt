@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -277,7 +278,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
 
         if (topBarIcons.size >= 3) {
-            // 🔧 FIX: topBarIcons — это List, берём [1] (второй элемент)
             val secondIcon = topBarIcons[1]
             val rect = Rect()
             secondIcon.getBoundsInScreen(rect)
@@ -722,7 +722,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val mm = parts.getOrNull(1) ?: "00"
         val edits = findAllNodesByClass(root, "android.widget.EditText")
         if (edits.size >= 2) {
-            // 🔧 FIX: edits — это List, передаём отдельные EditText
             setNodeTextAndCommit(edits[0], hh)
             setNodeTextAndCommit(edits[1], mm)
             LogRepository.add("⌨️ Введено время старта: $hh:$mm")
@@ -768,7 +767,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
         if (pickers.size >= 3) {
             LogRepository.add("⌨️ Ввожу длительность напрямую: ${workout.hours}ч ${workout.minutes}м ${workout.seconds}с")
-            // 🔧 FIX: pickers — это List, каждый NumberPicker отдельно
             setSingleDurationField(pickers[0], workout.hours, "Часы") {
                 setSingleDurationField(pickers[1], workout.minutes, "Минуты") {
                     setSingleDurationField(pickers[2], workout.seconds, "Секунды") {
@@ -1195,13 +1193,10 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun parseSamsungWorkoutDescription(desc: String): WorkoutData? {
         val distRegex = Regex("""(\d+[.,]\d+)\s*км""", RegexOption.IGNORE_CASE)
         val distMatch = distRegex.find(desc) ?: return null
-        // 🔧 FIX: groupValues — это List<String>, берём [1]
         val distanceKm = distMatch.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
 
-        // 🔧 FIX: невалидная регулярка "(?\d|2[0-3])" — заменил на "([01]?\d|2[0-3])"
         val timeRegex = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
         val timeMatch = timeRegex.find(desc) ?: return null
-        // 🔧 FIX: groupValues[1] и [2], а не groupValues.toInt()
         val startTime = String.format(
             Locale.US,
             "%02d:%02d",
@@ -1238,7 +1233,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         var h = 0
         var m = 0
         var s = 0
-        // 🔧 FIX: groupValues[1] вместо groupValues
         Regex("""(\d+)\s*ч""").find(text)?.let { h = it.groupValues[1].toIntOrNull() ?: 0 }
         Regex("""(\d+)\s*мин""").find(text)?.let { m = it.groupValues[1].toIntOrNull() ?: 0 }
         Regex("""(\d+)\s*с""").find(text)?.let { s = it.groupValues[1].toIntOrNull() ?: 0 }
@@ -1262,16 +1256,13 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val dateRegex = Regex("""(\d{1,2})\s+(янв|фев|мар|апр|мая|май|июн|июл|авг|сен|окт|ноя|дек)[а-я]*""", RegexOption.IGNORE_CASE)
         val match = dateRegex.find(desc)
         if (match != null) {
-            // 🔧 FIX: groupValues[1] вместо groupValues
             val day = match.groupValues[1].toIntOrNull() ?: cal.get(Calendar.DAY_OF_MONTH)
-            // 🔧 FIX: groupValues[2] вместо groupValues
             val mKey = match.groupValues[2].lowercase(Locale("ru"))
             val monthIdx = months[mKey] ?: cal.get(Calendar.MONTH)
             var year = cal.get(Calendar.YEAR)
             if (monthIdx > cal.get(Calendar.MONTH) + 1) {
                 year -= 1
             }
-            // 🔧 FIX: match.value вместо "${match.groupValues}"
             return ParsedDate(day, monthIdx, year, match.value)
         }
         return ParsedDate(cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH), cal.get(Calendar.YEAR), "Сегодня")
@@ -1397,7 +1388,18 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val args = Bundle()
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        node.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER)
+
+        // 🔧 FIX: ACTION_IME_ENTER находится в AccessibilityAction и доступен с API 30
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        } else {
+            // Резервный вариант для старых версий Android
+            try {
+                Runtime.getRuntime().exec(arrayOf("input", "keyevent", "66")).waitFor()
+            } catch (_: Exception) {
+            }
+        }
+
         node.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS)
     }
 
