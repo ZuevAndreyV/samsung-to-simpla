@@ -22,22 +22,22 @@ class MainActivity : Activity() {
     private lateinit var logTextView: TextView
     private lateinit var scrollView: ScrollView
     private lateinit var inspectorSwitch: Switch
+    private lateinit var autoSaveSwitch: Switch
     private lateinit var enableServiceButton: Button
     private lateinit var clearLogButton: Button
     private lateinit var copyLogButton: Button
     private lateinit var shareLogButton: Button
-    
+    private lateinit var startSyncButton: Button
+
     private val handler = Handler(Looper.getMainLooper())
     private var lastLogCount = -1
 
-    // Обновляем лог раз в секунду, но только если появились новые записи
     private val updateLogRunnable = object : Runnable {
         override fun run() {
             val logs = LogRepository.getLogs()
             if (logs.size != lastLogCount) {
                 lastLogCount = logs.size
                 logTextView.text = logs.joinToString("\n")
-                // Мягкая прокрутка вниз только при обновлении
                 scrollView.post {
                     scrollView.fullScroll(ScrollView.FOCUS_DOWN)
                 }
@@ -53,47 +53,62 @@ class MainActivity : Activity() {
         logTextView = findViewById(R.id.logTextView)
         scrollView = findViewById(R.id.scrollView)
         inspectorSwitch = findViewById(R.id.inspectorSwitch)
+        autoSaveSwitch = findViewById(R.id.autoSaveSwitch)
         enableServiceButton = findViewById(R.id.enableServiceButton)
         clearLogButton = findViewById(R.id.clearLogButton)
         copyLogButton = findViewById(R.id.copyLogButton)
         shareLogButton = findViewById(R.id.shareLogButton)
+        startSyncButton = findViewById(R.id.startSyncButton)
 
         val prefs = getSharedPreferences("workout_sync_prefs", Context.MODE_PRIVATE)
         inspectorSwitch.isChecked = prefs.getBoolean("inspector_mode", false)
+        autoSaveSwitch.isChecked = prefs.getBoolean("auto_save", false)
 
         inspectorSwitch.setOnCheckedChangeListener { _, isChecked ->
             prefs.edit().putBoolean("inspector_mode", isChecked).apply()
             LogRepository.add("Инспектор: ${if (isChecked) "ВКЛ" else "ВЫКЛ"}")
         }
 
+        autoSaveSwitch.setOnCheckedChangeListener { _, isChecked ->
+            prefs.edit().putBoolean("auto_save", isChecked).apply()
+        }
+
+        startSyncButton.setOnClickListener {
+            if (!isAccessibilityServiceEnabled()) {
+                Toast.makeText(this, "Сначала включите службу Accessibility!", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            LogRepository.add("=== ЗАПУСК ПЕРЕНОСА ===")
+            WorkoutSyncAccessibilityService.getInstance()?.startAutomation()
+            // Сворачиваем приложение, чтобы бот начал работу
+            moveTaskToBack(true)
+        }
+
         enableServiceButton.setOnClickListener {
-            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-            startActivity(intent)
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
 
         clearLogButton.setOnClickListener {
             LogRepository.clear()
             lastLogCount = -1
-            updateLogRunnable.run() // Принудительно обновить экран
+            updateLogRunnable.run()
         }
 
         copyLogButton.setOnClickListener {
             val logText = LogRepository.getLogs().joinToString("\n")
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clip = ClipData.newPlainText("Workout Sync Log", logText)
-            clipboard.setPrimaryClip(clip)
-            Toast.makeText(this, "Лог скопирован в буфер обмена", Toast.LENGTH_SHORT).show()
+            clipboard.setPrimaryClip(ClipData.newPlainText("Log", logText))
+            Toast.makeText(this, "Лог скопирован", Toast.LENGTH_SHORT).show()
         }
 
         shareLogButton.setOnClickListener {
             val logText = LogRepository.getLogs().joinToString("\n")
-            val sendIntent: Intent = Intent().apply {
+            val sendIntent = Intent().apply {
                 action = Intent.ACTION_SEND
                 putExtra(Intent.EXTRA_TEXT, logText)
                 type = "text/plain"
             }
-            val shareIntent = Intent.createChooser(sendIntent, "Отправить лог через...")
-            startActivity(shareIntent)
+            startActivity(Intent.createChooser(sendIntent, "Отправить лог"))
         }
 
         updateServiceStatus()
@@ -112,13 +127,8 @@ class MainActivity : Activity() {
 
     private fun updateServiceStatus() {
         val isEnabled = isAccessibilityServiceEnabled()
-        if (isEnabled) {
-            enableServiceButton.text = "Служба Accessibility включена"
-            enableServiceButton.isEnabled = false
-        } else {
-            enableServiceButton.text = "Включить службу Accessibility"
-            enableServiceButton.isEnabled = true
-        }
+        enableServiceButton.text = if (isEnabled) "Служба Accessibility включена" else "Включить службу Accessibility"
+        enableServiceButton.isEnabled = !isEnabled
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {
@@ -126,9 +136,7 @@ class MainActivity : Activity() {
         val enabledServices = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
         for (service in enabledServices) {
             val serviceInfo = service.resolveInfo.serviceInfo
-            if (serviceInfo.packageName == packageName && serviceInfo.name == WorkoutSyncAccessibilityService::class.java.name) {
-                return true
-            }
+            if (serviceInfo.packageName == packageName && serviceInfo.name == WorkoutSyncAccessibilityService::class.java.name) return true
         }
         return false
     }
@@ -142,16 +150,12 @@ object LogRepository {
     fun add(message: String) {
         val timestamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
         logs.add("[$timestamp] $message")
-        if (logs.size > MAX_LOGS) {
-            logs.removeAt(0)
-        }
+        if (logs.size > MAX_LOGS) logs.removeAt(0)
     }
 
     @Synchronized
     fun getLogs(): List<String> = logs.toList()
 
     @Synchronized
-    fun clear() {
-        logs.clear()
-    }
+    fun clear() { logs.clear() }
 }
