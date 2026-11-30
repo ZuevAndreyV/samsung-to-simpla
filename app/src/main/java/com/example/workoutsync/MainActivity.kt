@@ -51,6 +51,13 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
 
         logTextView = findViewById(R.id.logTextView)
+     
+        // 🔧 NEW: долгий тап по логу — дамп дерева активного окна
+        logTextView.setOnLongClickListener {
+        WorkoutSyncAccessibilityService.getInstance()?.dumpActiveWindowTree()
+        Toast.makeText(this, "Дамп дерева записан в лог", Toast.LENGTH_SHORT).show()
+        true
+}
         scrollView = findViewById(R.id.scrollView)
         inspectorSwitch = findViewById(R.id.inspectorSwitch)
         autoSaveSwitch = findViewById(R.id.autoSaveSwitch)
