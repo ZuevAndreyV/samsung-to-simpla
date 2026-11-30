@@ -10,8 +10,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.accessibility.AccessibilityManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -21,9 +24,11 @@ class MainActivity : Activity() {
 
     private lateinit var logTextView: TextView
     private lateinit var scrollView: ScrollView
+    private lateinit var daysPeriodEdit: EditText
     private lateinit var inspectorSwitch: Switch
     private lateinit var autoSaveSwitch: Switch
     private lateinit var enableServiceButton: Button
+    private lateinit var clearHistoryButton: Button
     private lateinit var clearLogButton: Button
     private lateinit var copyLogButton: Button
     private lateinit var shareLogButton: Button
@@ -38,9 +43,7 @@ class MainActivity : Activity() {
             if (logs.size != lastLogCount) {
                 lastLogCount = logs.size
                 logTextView.text = logs.joinToString("\n")
-                scrollView.post {
-                    scrollView.fullScroll(ScrollView.FOCUS_DOWN)
-                }
+                scrollView.post { scrollView.fullScroll(ScrollView.FOCUS_DOWN) }
             }
             handler.postDelayed(this, 1000)
         }
@@ -51,25 +54,37 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
 
         logTextView = findViewById(R.id.logTextView)
-     
-        // 🔧 NEW: долгий тап по логу — дамп дерева активного окна
-        logTextView.setOnLongClickListener {
-        WorkoutSyncAccessibilityService.getInstance()?.dumpActiveWindowTree()
-        Toast.makeText(this, "Дамп дерева записан в лог", Toast.LENGTH_SHORT).show()
-        true
-}
         scrollView = findViewById(R.id.scrollView)
+        daysPeriodEdit = findViewById(R.id.daysPeriodEdit)
         inspectorSwitch = findViewById(R.id.inspectorSwitch)
         autoSaveSwitch = findViewById(R.id.autoSaveSwitch)
         enableServiceButton = findViewById(R.id.enableServiceButton)
+        clearHistoryButton = findViewById(R.id.clearHistoryButton)
         clearLogButton = findViewById(R.id.clearLogButton)
         copyLogButton = findViewById(R.id.copyLogButton)
         shareLogButton = findViewById(R.id.shareLogButton)
         startSyncButton = findViewById(R.id.startSyncButton)
 
+        logTextView.setOnLongClickListener {
+            WorkoutSyncAccessibilityService.getInstance()?.dumpActiveWindowTree()
+            Toast.makeText(this, "Дамп дерева записан в лог", Toast.LENGTH_SHORT).show()
+            true
+        }
+
         val prefs = getSharedPreferences("workout_sync_prefs", Context.MODE_PRIVATE)
+        val savedDays = prefs.getInt("sync_days_period", 7)
+        daysPeriodEdit.setText(savedDays.toString())
         inspectorSwitch.isChecked = prefs.getBoolean("inspector_mode", false)
         autoSaveSwitch.isChecked = prefs.getBoolean("auto_save", false)
+
+        daysPeriodEdit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val days = s?.toString()?.toIntOrNull()?.coerceIn(1, 365) ?: 7
+                prefs.edit().putInt("sync_days_period", days).apply()
+            }
+        })
 
         inspectorSwitch.setOnCheckedChangeListener { _, isChecked ->
             prefs.edit().putBoolean("inspector_mode", isChecked).apply()
@@ -80,14 +95,21 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean("auto_save", isChecked).apply()
         }
 
+        clearHistoryButton.setOnClickListener {
+            SyncedWorkoutsStore.clear(this)
+            LogRepository.add("База перенесенных тренировок очищена.")
+            Toast.makeText(this, "База перенесенных очищена", Toast.LENGTH_SHORT).show()
+        }
+
         startSyncButton.setOnClickListener {
             if (!isAccessibilityServiceEnabled()) {
                 Toast.makeText(this, "Сначала включите службу Accessibility!", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
-            LogRepository.add("=== ЗАПУСК ПЕРЕНОСА ===")
+            val days = daysPeriodEdit.text.toString().toIntOrNull()?.coerceIn(1, 365) ?: 7
+            prefs.edit().putInt("sync_days_period", days).apply()
+            LogRepository.add("=== ЗАПУСК ПЕРЕНОСА (период: $days дн.) ===")
             WorkoutSyncAccessibilityService.getInstance()?.startAutomation()
-            // Сворачиваем приложение, чтобы бот начал работу
             moveTaskToBack(true)
         }
 
@@ -134,7 +156,7 @@ class MainActivity : Activity() {
 
     private fun updateServiceStatus() {
         val isEnabled = isAccessibilityServiceEnabled()
-        enableServiceButton.text = if (isEnabled) "Служба Accessibility включена" else "Включить службу Accessibility"
+        enableServiceButton.text = if (isEnabled) "Служба ВКЛ" else "Включить службу"
         enableServiceButton.isEnabled = !isEnabled
     }
 
@@ -146,6 +168,28 @@ class MainActivity : Activity() {
             if (serviceInfo.packageName == packageName && serviceInfo.name == WorkoutSyncAccessibilityService::class.java.name) return true
         }
         return false
+    }
+}
+
+object SyncedWorkoutsStore {
+    private const val PREF_NAME = "synced_workouts_db"
+    private const val KEY_SET = "synced_signatures"
+
+    fun isSynced(context: Context, signature: String): Boolean {
+        val set = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getStringSet(KEY_SET, emptySet()) ?: emptySet()
+        return set.contains(signature)
+    }
+
+    fun markSynced(context: Context, signature: String) {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val current = prefs.getStringSet(KEY_SET, emptySet())?.toMutableSet() ?: mutableSetOf()
+        current.add(signature)
+        prefs.edit().putStringSet(KEY_SET, current).apply()
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().clear().apply()
     }
 }
 
