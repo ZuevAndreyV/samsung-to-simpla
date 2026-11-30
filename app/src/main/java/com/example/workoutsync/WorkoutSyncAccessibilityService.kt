@@ -24,8 +24,11 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     private var workoutType = ""
     private var workoutDistance = ""
-    private var workoutTimeHours = "0"
-    private var workoutTimeMinutes = "0"
+    private var workoutStartHour = "12"
+    private var workoutStartMinute = "00"
+    private var workoutDurHours = "0"
+    private var workoutDurMinutes = "0"
+    private var workoutDurSeconds = "0"
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -103,21 +106,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun updateSettings() {
         val prefs = getSharedPreferences("workout_sync_prefs", Context.MODE_PRIVATE)
         inspectorMode = prefs.getBoolean("inspector_mode", false)
-    }
-
-    private fun tapAt(x: Float, y: Float, onDone: (() -> Unit)? = null) {
-        val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 80)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                onDone?.invoke()
-            }
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                LogRepository.add("Жест в точке [$x, $y] отменен системой")
-                onDone?.invoke()
-            }
-        }, null)
     }
 
     // --- АВТОМАТИЗАЦИЯ ---
@@ -218,10 +206,17 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             workoutDistance = parts.getOrElse(1) { "0" }.replace(" км", "").replace(",", ".")
 
             val timeStr = parts.getOrElse(2) { "" }
-            workoutTimeHours = Regex("(\\d+)\\s*час").find(timeStr)?.groupValues?.get(1) ?: "0"
-            workoutTimeMinutes = Regex("(\\d+)\\s*мин").find(timeStr)?.groupValues?.get(1) ?: "0"
+            workoutDurHours = Regex("(\\d+)\\s*час").find(timeStr)?.groupValues?.get(1) ?: "0"
+            workoutDurMinutes = Regex("(\\d+)\\s*мин").find(timeStr)?.groupValues?.get(1) ?: "0"
+            workoutDurSeconds = Regex("(\\d+)\\s*с").find(timeStr)?.groupValues?.get(1) ?: "0"
 
-            LogRepository.add("Данные: $workoutType, $workoutDistance км, $workoutTimeHours ч $workoutTimeMinutes мин")
+            val startMatch = Regex("\\b(\\d{1,2}):(\\d{2})\\b").find(desc)
+            if (startMatch != null) {
+                workoutStartHour = startMatch.groupValues[1]
+                workoutStartMinute = startMatch.groupValues[2]
+            }
+
+            LogRepository.add("Данные: $workoutType, $workoutDistance км, старт $workoutStartHour:$workoutStartMinute, длит. $workoutDurHours ч $workoutDurMinutes мин $workoutDurSeconds с")
             LogRepository.add("Открываем детали тренировки. Ждем загрузки карты...")
 
             workoutNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -285,17 +280,16 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             return
         }
 
-        val cancelNodes = rootNode.findAccessibilityNodeInfosByText("Отмена")
-        if (!cancelNodes.isNullOrEmpty()) {
+        val cancelNode = findNodeByTextOrDescContains(rootNode, "Отмена")
+        if (cancelNode != null) {
             val rect = Rect()
-            cancelNodes.first().getBoundsInScreen(rect)
-            val screenWidth = resources.displayMetrics.widthPixels
+            cancelNode.getBoundsInScreen(rect)
+            val screenWidth = resources.displayMetrics.widthPixels.toFloat()
             val tapX = screenWidth / 2f
             val tapY = rect.centerY().toFloat()
             LogRepository.add("Нашли 'Отмена', нажимаем по центру панели ('Сохранить') в точке [$tapX, $tapY]...")
-            tapAt(tapX, tapY) {
-                handler.postDelayed({ openSimpla() }, 3000)
-            }
+            tapAt(tapX, tapY)
+            handler.postDelayed({ openSimpla() }, 3000)
             return
         }
 
@@ -305,15 +299,17 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             }
             handler.postDelayed({ clickSaveImageButton(attempt + 1) }, 1000)
         } else {
-            val screenWidth = resources.displayMetrics.widthPixels
-            val screenHeight = resources.displayMetrics.heightPixels
-            val tapX = screenWidth * 0.5f
-            val tapY = screenHeight * 0.90f
-            LogRepository.add("Пробуем нажать 'Сохранить' по координатам [$tapX, $tapY]...")
-            tapAt(tapX, tapY) {
-                handler.postDelayed({ openSimpla() }, 3000)
-            }
+            LogRepository.add("ОШИБКА: Кнопка 'Сохранить' не найдена. Идем в Simpla.")
+            openSimpla()
         }
+    }
+
+    private fun tapAt(x: Float, y: Float) {
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
+            .build()
+        dispatchGesture(gesture, null, null)
     }
 
     private fun findNodeByTextOrDescContains(node: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
@@ -340,6 +336,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
         return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
+
+    // --- SIMPLA ---
 
     private fun openSimpla() {
         LogRepository.add("Сброс открытых окон перед запуском Simpla...")
@@ -368,7 +366,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (!myDayById.isNullOrEmpty()) {
             LogRepository.add("Нашли вкладку 'Мой день' по ID. Нажимаем...")
             performClickUpwards(myDayById.first())
-            handler.postDelayed({ clickPlusButton(1) }, 2000)
+            handler.postDelayed({ clickTopPlusButton(1) }, 2000)
             return
         }
 
@@ -377,7 +375,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             for (node in byText) {
                 if (performClickUpwards(node)) {
                     LogRepository.add("Кликнули 'Мой день' по тексту. Ждем 2 сек...")
-                    handler.postDelayed({ clickPlusButton(1) }, 2000)
+                    handler.postDelayed({ clickTopPlusButton(1) }, 2000)
                     return
                 }
             }
@@ -391,153 +389,293 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun clickPlusButton(attempt: Int) {
+    private fun clickTopPlusButton(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
 
-        val chAdd = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/chAddCompleted")
-        if (!chAdd.isNullOrEmpty()) {
-            LogRepository.add("Нашли кнопку '+' (chAddCompleted). Нажимаем...")
-            performClickUpwards(chAdd.first())
-            handler.postDelayed({ fillForm() }, 2000)
-            return
-        }
-
-        val topButtons = mutableListOf<AccessibilityNodeInfo>()
-        collectTopRightIconButtons(rootNode, topButtons)
-
-        if (topButtons.isNotEmpty()) {
-            val sorted = topButtons.sortedBy {
-                val r = Rect()
-                it.getBoundsInScreen(r)
-                r.left
-            }
-            val plusBtn = sorted.first()
+        val addById = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/addEvent")
+        if (!addById.isNullOrEmpty()) {
             val rect = Rect()
-            plusBtn.getBoundsInScreen(rect)
-            LogRepository.add("Нашли иконку '+' (${plusBtn.viewIdResourceName ?: "без ID"}) в [${rect.left},${rect.top}][${rect.right},${rect.bottom}]. Нажимаем...")
-            performClickUpwards(plusBtn)
-            handler.postDelayed({ findAddCompletedAfterPlus(1) }, 1500)
+            addById.first().getBoundsInScreen(rect)
+            LogRepository.add("Нашли иконку '+' (com.simplerun.app:id/addEvent) в [${rect.left},${rect.top}][${rect.right},${rect.bottom}]. Нажимаем...")
+            performClickUpwards(addById.first())
+            handler.postDelayed({ findAddCompleted(1) }, 1500)
             return
         }
 
         val screenWidth = resources.displayMetrics.widthPixels
-        val tapX = screenWidth * 0.81f
-        val tapY = 185f
-        LogRepository.add("Нажимаем на '+' по координатам [$tapX, $tapY]...")
-        tapAt(tapX, tapY) {
-            handler.postDelayed({ findAddCompletedAfterPlus(1) }, 1500)
-        }
-    }
+        val topIcons = mutableListOf<Pair<AccessibilityNodeInfo, Rect>>()
+        collectTopRightIcons(rootNode, screenWidth, topIcons)
 
-    private fun collectTopRightIconButtons(node: AccessibilityNodeInfo, list: MutableList<AccessibilityNodeInfo>) {
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        val screenWidth = resources.displayMetrics.widthPixels
-        val hasText = !node.text.isNullOrEmpty()
-        val isMonthLabel = node.viewIdResourceName?.contains("tvMonth", ignoreCase = true) == true
-
-        if (!hasText && !isMonthLabel && node.isClickable &&
-            rect.top in 80..245 &&
-            rect.left > screenWidth * 0.65f &&
-            rect.width() in 40..200 &&
-            rect.height() in 40..200) {
-            list.add(node)
-        }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            collectTopRightIconButtons(child, list)
-        }
-    }
-
-    private fun findAddCompletedAfterPlus(attempt: Int) {
-        val rootNode = rootInActiveWindow ?: return
-
-        val fields = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/etValue")
-        if (!fields.isNullOrEmpty()) {
-            LogRepository.add("Форма тренировки уже открыта! Заполняем...")
-            fillForm()
-            return
-        }
-
-        val chAdd = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/chAddCompleted")
-        if (!chAdd.isNullOrEmpty()) {
-            LogRepository.add("Нашли кнопку добавления (chAddCompleted). Нажимаем...")
-            performClickUpwards(chAdd.first())
-            handler.postDelayed({ fillForm() }, 2000)
-            return
-        }
-
-        val addText = findNodeByTextOrDescContains(rootNode, "Выполненн")
-            ?: findNodeByTextOrDescContains(rootNode, "Добавить")
-        if (addText != null && performClickUpwards(addText)) {
-            LogRepository.add("Нажали пункт меню добавления. Ждем форму...")
-            handler.postDelayed({ fillForm() }, 2000)
+        if (topIcons.isNotEmpty()) {
+            val leftMost = topIcons.minByOrNull { it.second.left }!!
+            LogRepository.add("Нашли верхнюю иконку '+' по позиции [${leftMost.second.left},${leftMost.second.top}]. Нажимаем...")
+            performClickUpwards(leftMost.first)
+            handler.postDelayed({ findAddCompleted(1) }, 1500)
             return
         }
 
         if (attempt <= 5) {
-            LogRepository.add("Ждем меню добавления в Simpla ($attempt/5)")
-            handler.postDelayed({ findAddCompletedAfterPlus(attempt + 1) }, 1000)
+            LogRepository.add("Ждем кнопку '+' на экране 'Мой день' ($attempt/5)")
+            handler.postDelayed({ clickTopPlusButton(attempt + 1) }, 1000)
         } else {
-            LogRepository.add("Пробуем заполнить форму напрямую...")
-            fillForm()
+            val tapX = screenWidth * 0.81f
+            LogRepository.add("Жмем по координатам кнопки '+' [$tapX, 185.0]...")
+            tapAt(tapX, 185f)
+            handler.postDelayed({ findAddCompleted(1) }, 1500)
         }
     }
 
-    private fun fillForm() {
+    private fun collectTopRightIcons(
+        node: AccessibilityNodeInfo,
+        screenWidth: Int,
+        result: MutableList<Pair<AccessibilityNodeInfo, Rect>>
+    ) {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val hasText = !node.text.isNullOrEmpty()
+        if (node.isClickable && !hasText && rect.top in 50..255 && rect.left > (screenWidth * 0.65).toInt() && rect.width() in 40..200) {
+            result.add(Pair(node, rect))
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectTopRightIcons(child, screenWidth, result)
+        }
+    }
+
+    private fun findAddCompleted(attempt: Int) {
+        val rootNode = rootInActiveWindow ?: return
+        val chAdd = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/chAddCompleted")
+
+        if (!chAdd.isNullOrEmpty()) {
+            LogRepository.add("Нашли кнопку добавления (chAddCompleted). Нажимаем...")
+            performClickUpwards(chAdd.first())
+            handler.postDelayed({ startFillingForm() }, 2000)
+        } else if (attempt <= 5) {
+            LogRepository.add("Ждем меню добавления в Simpla ($attempt/5)")
+            handler.postDelayed({ findAddCompleted(attempt + 1) }, 1000)
+        } else {
+            LogRepository.add("Пробуем заполнить форму напрямую...")
+            startFillingForm()
+        }
+    }
+
+    private fun startFillingForm() {
+        val rootNode = rootInActiveWindow ?: return
+
+        val formNodes = mutableListOf<String>()
+        collectFormStructure(rootNode, formNodes)
+        LogRepository.add("Структура формы Simpla: ${formNodes.joinToString(" | ")}")
+
+        val timeField = rootNode.findAccessibilityNodeInfosByText("Время")
+        if (!timeField.isNullOrEmpty() && performClickUpwards(timeField.first())) {
+            LogRepository.add("Открываем поле 'Время' (старт: $workoutStartHour:$workoutStartMinute)...")
+            handler.postDelayed({ switchToKeyboardAndFillStartTime() }, 1500)
+        } else {
+            LogRepository.add("Не нашли поле 'Время', переходим к длительности...")
+            openDurationField()
+        }
+    }
+
+    private fun collectFormStructure(node: AccessibilityNodeInfo, list: MutableList<String>) {
+        val id = node.viewIdResourceName?.substringAfterLast('/')
+        val text = node.text?.toString()?.trim()
+        val cls = node.className?.toString()?.substringAfterLast('.')
+        if (id != null || !text.isNullOrEmpty()) {
+            list.add("${cls ?: ""}(id=${id ?: "-"},t=${text ?: "-"})")
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectFormStructure(child, list)
+        }
+    }
+
+    private fun switchToKeyboardAndFillStartTime() {
+        val rootNode = rootInActiveWindow ?: return
+        val toggleBtn = rootNode.findAccessibilityNodeInfosByViewId("android:id/toggle_mode")
+        if (!toggleBtn.isNullOrEmpty()) {
+            LogRepository.add("Переключаем выбор времени на клавиатуру...")
+            performClickUpwards(toggleBtn.first())
+            handler.postDelayed({ fillStartTimeInputs() }, 1000)
+        } else {
+            fillStartTimeInputs()
+        }
+    }
+
+    private fun fillStartTimeInputs() {
+        val rootNode = rootInActiveWindow ?: return
+        try {
+            val editTexts = mutableListOf<AccessibilityNodeInfo>()
+            collectEditTexts(rootNode, editTexts)
+
+            if (editTexts.size >= 2) {
+                val argsH = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutStartHour) }
+                editTexts[0].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsH)
+
+                val argsM = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutStartMinute) }
+                editTexts[1].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsM)
+
+                LogRepository.add("Ввели время начала: $workoutStartHour:$workoutStartMinute")
+
+                val okBtn = rootNode.findAccessibilityNodeInfosByViewId("android:id/button1")
+                    ?.firstOrNull() ?: findNodeByTextOrDescContains(rootNode, "OK")
+                if (okBtn != null) {
+                    performClickUpwards(okBtn)
+                } else {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                }
+            } else {
+                LogRepository.add("ОШИБКА: не нашли 2 поля для ввода времени старта (найдено: ${editTexts.size}). Закрываем окно.")
+                val cancelBtn = findNodeByTextOrDescContains(rootNode, "ОТМЕНА")
+                if (cancelBtn != null) performClickUpwards(cancelBtn)
+            }
+        } catch (e: Exception) {
+            LogRepository.add("ОШИБКА ввода времени старта: ${e.message}")
+        }
+        handler.postDelayed({ openDurationField() }, 1500)
+    }
+
+    private fun openDurationField() {
+        val rootNode = rootInActiveWindow ?: return
+        val durField = rootNode.findAccessibilityNodeInfosByText("Длительность")
+        if (!durField.isNullOrEmpty() && performClickUpwards(durField.first())) {
+            LogRepository.add("Открываем поле 'Длительность' ($workoutDurHours ч $workoutDurMinutes мин $workoutDurSeconds с)...")
+            handler.postDelayed({ fillDurationPickers() }, 1500)
+        } else {
+            LogRepository.add("Не нашли поле 'Длительность', переходим к дистанции...")
+            fillDistanceField()
+        }
+    }
+
+    private fun fillDurationPickers() {
+        val rootNode = rootInActiveWindow ?: return
+        try {
+            val pickers = mutableListOf<AccessibilityNodeInfo>()
+            collectNumberPickers(rootNode, pickers)
+            LogRepository.add("Найдено барабанов NumberPicker: ${pickers.size}")
+
+            if (pickers.size >= 3) {
+                setPickerValue(pickers[0], workoutDurHours.toIntOrNull() ?: 0)
+                setPickerValue(pickers[1], workoutDurMinutes.toIntOrNull() ?: 0)
+                setPickerValue(pickers[2], workoutDurSeconds.toIntOrNull() ?: 0)
+            } else {
+                val edits = mutableListOf<AccessibilityNodeInfo>()
+                collectEditTexts(rootNode, edits)
+                LogRepository.add("Полей внутри диалога длительности: ${edits.size}")
+                if (edits.size >= 3) {
+                    edits[0].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutDurHours)
+                    })
+                    edits[1].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutDurMinutes)
+                    })
+                    edits[2].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutDurSeconds)
+                    })
+                }
+            }
+
+            handler.postDelayed({
+                val curRoot = rootInActiveWindow
+                val okBtn = curRoot?.findAccessibilityNodeInfosByViewId("android:id/button1")?.firstOrNull()
+                    ?: curRoot?.let { findNodeByTextOrDescContains(it, "OK") }
+                if (okBtn != null) {
+                    LogRepository.add("Подтверждаем длительность (OK)...")
+                    performClickUpwards(okBtn)
+                }
+                handler.postDelayed({ fillDistanceField() }, 1500)
+            }, 1200)
+        } catch (e: Exception) {
+            LogRepository.add("ОШИБКА в диалоге длительности: ${e.message}")
+            handler.postDelayed({ fillDistanceField() }, 1500)
+        }
+    }
+
+    private fun setPickerValue(picker: AccessibilityNodeInfo, targetValue: Int) {
+        if (targetValue <= 0) return
+
+        val childEdits = mutableListOf<AccessibilityNodeInfo>()
+        collectEditTexts(picker, childEdits)
+        if (childEdits.isNotEmpty()) {
+            val ok = childEdits.first().performAction(
+                AccessibilityNodeInfo.ACTION_SET_TEXT,
+                Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, targetValue.toString())
+                }
+            )
+            if (ok) {
+                LogRepository.add("Установили значение $targetValue в барабан через текст")
+                return
+            }
+        }
+
+        val steps = targetValue.coerceAtMost(60)
+        for (i in 0 until steps) {
+            picker.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        }
+        LogRepository.add("Прокрутили барабан на $steps шагов")
+    }
+
+    private fun collectNumberPickers(node: AccessibilityNodeInfo, list: MutableList<AccessibilityNodeInfo>) {
+        if (node.className?.toString()?.contains("NumberPicker", ignoreCase = true) == true) {
+            list.add(node)
+            return
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectNumberPickers(child, list)
+        }
+    }
+
+    private fun collectEditTexts(node: AccessibilityNodeInfo, list: MutableList<AccessibilityNodeInfo>) {
+        if (node.className?.toString()?.contains("EditText", ignoreCase = true) == true) {
+            list.add(node)
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectEditTexts(child, list)
+        }
+    }
+
+    private fun fillDistanceField() {
         val rootNode = rootInActiveWindow ?: return
 
         val fields = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/etValue")
         if (!fields.isNullOrEmpty()) {
-            LogRepository.add("Нашли ${fields.size} полей etValue. Первое заполняем как дистанцию: $workoutDistance")
+            LogRepository.add("Нашли etValue. Заполняем дистанцию: $workoutDistance")
             val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutDistance) }
             fields.first().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            handler.postDelayed({ clickSaveAndReopen(1) }, 1000)
+            return
+        }
+
+        val edits = mutableListOf<AccessibilityNodeInfo>()
+        collectEditTexts(rootNode, edits)
+        if (edits.isNotEmpty()) {
+            LogRepository.add("Нашли текстовое поле (${edits.size} шт). Вводим дистанцию: $workoutDistance")
+            val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutDistance) }
+            edits.first().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            handler.postDelayed({ clickSaveAndReopen(1) }, 1000)
+            return
+        }
+
+        val distLabel = rootNode.findAccessibilityNodeInfosByText("Расстояние").firstOrNull()
+            ?: rootNode.findAccessibilityNodeInfosByText("Дистанция").firstOrNull()
+        if (distLabel != null) {
+            LogRepository.add("Нашли строку дистанции по тексту, нажимаем...")
+            performClickUpwards(distLabel)
         } else {
-            LogRepository.add("ОШИБКА: поля etValue не найдены — дистанция не введена")
+            LogRepository.add("Поле дистанции не найдено на текущем экране.")
         }
 
-        val timeField = rootNode.findAccessibilityNodeInfosByText("Время")
-        if (!timeField.isNullOrEmpty() && performClickUpwards(timeField.first())) {
-            LogRepository.add("Открываем поле 'Время'...")
-            handler.postDelayed({ fillTimePicker() }, 1500)
-        } else {
-            LogRepository.add("Не нашли поле 'Время', пропускаем ввод времени")
-            clickSaveAndReopen()
-        }
-    }
-
-    private fun fillTimePicker() {
-        val rootNode = rootInActiveWindow ?: return
-        try {
-            val hourField = rootNode.findAccessibilityNodeInfosByViewId("android:id/input_hour")
-            val minField = rootNode.findAccessibilityNodeInfosByViewId("android:id/input_minute")
-
-            if (!hourField.isNullOrEmpty() && !minField.isNullOrEmpty()) {
-                val argsH = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutTimeHours) }
-                hourField.first().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsH)
-
-                val argsM = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutTimeMinutes) }
-                minField.first().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsM)
-
-                LogRepository.add("Ввели время: $workoutTimeHours:$workoutTimeMinutes")
-
-                val okBtn = rootNode.findAccessibilityNodeInfosByViewId("android:id/button1")
-                if (!okBtn.isNullOrEmpty()) okBtn.first().performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                else performGlobalAction(GLOBAL_ACTION_BACK)
-            } else {
-                LogRepository.add("ОШИБКА: поля времени (input_hour/input_minute) не найдены.")
-            }
-        } catch (e: Exception) {
-            LogRepository.add("ОШИБКА ввода времени: ${e.message}")
-        }
-        handler.postDelayed({ clickSaveAndReopen() }, 1500)
+        handler.postDelayed({ clickSaveAndReopen(1) }, 1500)
     }
 
     private fun clickSaveAndReopen(attempt: Int = 1) {
         val rootNode = rootInActiveWindow ?: return
         val saveBtn = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/save")
-        if (!saveBtn.isNullOrEmpty()) {
-            performClickUpwards(saveBtn.first())
+            ?.firstOrNull() ?: findNodeByTextOrDescContains(rootNode, "СОХРАНИТЬ")
+        if (saveBtn != null) {
+            performClickUpwards(saveBtn)
             LogRepository.add("Нажали СОХРАНИТЬ. Ждем возврата в список...")
             handler.postDelayed({ findCreatedWorkoutInList(1) }, 3000)
         } else if (attempt <= 5) {
@@ -551,7 +689,10 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun findCreatedWorkoutInList(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
 
+        val commaDist = workoutDistance.replace(".", ",")
         val textNodes = rootNode.findAccessibilityNodeInfosByText(workoutDistance)
+            .ifEmpty { rootNode.findAccessibilityNodeInfosByText(commaDist) }
+
         if (!textNodes.isNullOrEmpty()) {
             if (performClickUpwards(textNodes.first())) {
                 LogRepository.add("Открыли тренировку на редактирование.")
