@@ -21,7 +21,6 @@ import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
-
     private lateinit var logTextView: TextView
     private lateinit var scrollView: ScrollView
     private lateinit var daysPeriodEdit: EditText
@@ -77,6 +76,9 @@ class MainActivity : Activity() {
         inspectorSwitch.isChecked = prefs.getBoolean("inspector_mode", false)
         autoSaveSwitch.isChecked = prefs.getBoolean("auto_save", false)
 
+        // >>> ИСПРАВЛЕНИЕ #1: синхронизируем inspectorMode в LogRepository при старте
+        LogRepository.inspectorMode = prefs.getBoolean("inspector_mode", false)
+
         daysPeriodEdit.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -88,6 +90,8 @@ class MainActivity : Activity() {
 
         inspectorSwitch.setOnCheckedChangeListener { _, isChecked ->
             prefs.edit().putBoolean("inspector_mode", isChecked).apply()
+            // >>> ИСПРАВЛЕНИЕ #2: обновляем флаг в LogRepository
+            LogRepository.inspectorMode = isChecked
             LogRepository.add("Инспектор: ${if (isChecked) "ВКЛ" else "ВЫКЛ"}")
         }
 
@@ -165,7 +169,8 @@ class MainActivity : Activity() {
         val enabledServices = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
         for (service in enabledServices) {
             val serviceInfo = service.resolveInfo.serviceInfo
-            if (serviceInfo.packageName == packageName && serviceInfo.name == WorkoutSyncAccessibilityService::class.java.name) return true
+            if (serviceInfo.packageName == packageName &&
+                serviceInfo.name == WorkoutSyncAccessibilityService::class.java.name) return true
         }
         return false
     }
@@ -196,6 +201,9 @@ object SyncedWorkoutsStore {
 object LogRepository {
     private val logs = mutableListOf<String>()
     private const val MAX_LOGS = 500
+
+    // >>> ИСПРАВЛЕНИЕ #3: добавлено поле, которое ожидает сервис
+    var inspectorMode: Boolean = false
 
     @Synchronized
     fun add(message: String) {
