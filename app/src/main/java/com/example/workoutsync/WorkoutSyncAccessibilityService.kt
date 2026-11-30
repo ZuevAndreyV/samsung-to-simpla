@@ -50,7 +50,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (MainActivity.isInspectorEnabled) {
+        if (LogRepository.inspectorMode) {
             if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
                 val src = event.source ?: return
                 val rect = Rect()
@@ -1104,6 +1104,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     companion object {
-        var instance: WorkoutSyncAccessibilityService? = null
+        private var instance: WorkoutSyncAccessibilityService? = null
+        fun getInstance(): WorkoutSyncAccessibilityService? = instance
     }
 }
