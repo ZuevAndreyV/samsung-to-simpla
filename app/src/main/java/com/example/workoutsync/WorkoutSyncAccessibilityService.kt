@@ -105,6 +105,21 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         inspectorMode = prefs.getBoolean("inspector_mode", false)
     }
 
+    private fun tapAt(x: Float, y: Float, onDone: (() -> Unit)? = null) {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 80)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                onDone?.invoke()
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                LogRepository.add("Жест в точке [$x, $y] отменен системой")
+                onDone?.invoke()
+            }
+        }, null)
+    }
+
     // --- АВТОМАТИЗАЦИЯ ---
 
     fun startAutomation() {
@@ -263,7 +278,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun clickSaveImageButton(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
 
-        // 1. Поиск по слову "Сохранить" во всем дереве
         val saveNode = findNodeByTextOrDescContains(rootNode, "Сохранить")
         if (saveNode != null && performClickUpwards(saveNode)) {
             LogRepository.add("УСПЕХ! Нашли и нажали 'Сохранить'. Ждем 3 секунды...")
@@ -271,59 +285,35 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 2. Если на экране есть кнопка "Отмена", ищем соседнюю кнопку справа ("Сохранить")
         val cancelNodes = rootNode.findAccessibilityNodeInfosByText("Отмена")
         if (!cancelNodes.isNullOrEmpty()) {
-            val cancelRect = Rect()
-            cancelNodes.first().getBoundsInScreen(cancelRect)
-            val screenRect = Rect()
-            rootNode.getBoundsInScreen(screenRect)
-            val tapX = (screenRect.width() * 0.50f)
-            val tapY = cancelRect.centerY().toFloat()
+            val rect = Rect()
+            cancelNodes.first().getBoundsInScreen(rect)
+            val screenWidth = resources.displayMetrics.widthPixels
+            val tapX = screenWidth / 2f
+            val tapY = rect.centerY().toFloat()
             LogRepository.add("Нашли 'Отмена', нажимаем по центру панели ('Сохранить') в точке [$tapX, $tapY]...")
-            tapAtCoordinates(tapX, tapY) {
+            tapAt(tapX, tapY) {
                 handler.postDelayed({ openSimpla() }, 3000)
             }
             return
         }
 
-        if (attempt <= 10) {
+        if (attempt <= 15) {
             if (attempt % 5 == 0) {
-                LogRepository.add("Ждем появления кнопки 'Сохранить' ($attempt/10)")
+                LogRepository.add("Ждем появления кнопки 'Сохранить' ($attempt/15)")
             }
             handler.postDelayed({ clickSaveImageButton(attempt + 1) }, 1000)
         } else {
-            // 3. Запасной клик по координатам нижней центральной кнопки (50% ширины, 90% высоты)
-            val screenRect = Rect()
-            rootNode.getBoundsInScreen(screenRect)
-            if (screenRect.width() > 0 && screenRect.height() > 0) {
-                val tapX = screenRect.width() * 0.50f
-                val tapY = screenRect.height() * 0.90f
-                LogRepository.add("Жмем 'Сохранить' по координатам нижней панели [$tapX, $tapY]...")
-                tapAtCoordinates(tapX, tapY) {
-                    handler.postDelayed({ openSimpla() }, 3000)
-                }
-            } else {
-                LogRepository.add("ОШИБКА: не удалось определить размеры экрана для нажатия 'Сохранить'.")
-                openSimpla()
+            val screenWidth = resources.displayMetrics.widthPixels
+            val screenHeight = resources.displayMetrics.heightPixels
+            val tapX = screenWidth * 0.5f
+            val tapY = screenHeight * 0.90f
+            LogRepository.add("Пробуем нажать 'Сохранить' по координатам [$tapX, $tapY]...")
+            tapAt(tapX, tapY) {
+                handler.postDelayed({ openSimpla() }, 3000)
             }
         }
-    }
-
-    private fun tapAtCoordinates(x: Float, y: Float, onDone: (() -> Unit)? = null) {
-        val path = Path().apply { moveTo(x, y) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 100))
-            .build()
-        dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                onDone?.invoke()
-            }
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                LogRepository.add("ПРЕДУПРЕЖДЕНИЕ: жест нажатия отменен системой")
-                onDone?.invoke()
-            }
-        }, null)
     }
 
     private fun findNodeByTextOrDescContains(node: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
@@ -378,7 +368,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (!myDayById.isNullOrEmpty()) {
             LogRepository.add("Нашли вкладку 'Мой день' по ID. Нажимаем...")
             performClickUpwards(myDayById.first())
-            handler.postDelayed({ clickTopPlusButton(1) }, 2000)
+            handler.postDelayed({ clickPlusButton(1) }, 2000)
             return
         }
 
@@ -387,7 +377,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             for (node in byText) {
                 if (performClickUpwards(node)) {
                     LogRepository.add("Кликнули 'Мой день' по тексту. Ждем 2 сек...")
-                    handler.postDelayed({ clickTopPlusButton(1) }, 2000)
+                    handler.postDelayed({ clickPlusButton(1) }, 2000)
                     return
                 }
             }
@@ -401,67 +391,67 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun clickTopPlusButton(attempt: Int) {
+    private fun clickPlusButton(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
 
-        // Сначала проверяем, не видна ли сразу кнопка chAddCompleted
         val chAdd = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/chAddCompleted")
         if (!chAdd.isNullOrEmpty()) {
-            LogRepository.add("Нашли кнопку chAddCompleted сразу! Нажимаем...")
+            LogRepository.add("Нашли кнопку '+' (chAddCompleted). Нажимаем...")
             performClickUpwards(chAdd.first())
             handler.postDelayed({ fillForm() }, 2000)
             return
         }
 
-        // Ищем кликабельные кнопки в правом верхнем углу (знак '+' слева от календаря)
-        val screenRect = Rect()
-        rootNode.getBoundsInScreen(screenRect)
-        val topButtons = mutableListOf<Pair<AccessibilityNodeInfo, Rect>>()
-        collectTopRightClickableNodes(rootNode, screenRect, topButtons)
+        val topButtons = mutableListOf<AccessibilityNodeInfo>()
+        collectTopRightIconButtons(rootNode, topButtons)
 
         if (topButtons.isNotEmpty()) {
-            // Сортируем слева направо: первая кнопка — это '+', вторая — календарь
-            topButtons.sortBy { it.second.left }
-            val plusBtn = topButtons.first().first
-            LogRepository.add("Нашли верхнюю кнопку '+' (${plusBtn.viewIdResourceName ?: "без ID"}). Нажимаем...")
-            plusBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            handler.postDelayed({ findAddCompleted(1) }, 1500)
+            val sorted = topButtons.sortedBy {
+                val r = Rect()
+                it.getBoundsInScreen(r)
+                r.left
+            }
+            val plusBtn = sorted.first()
+            val rect = Rect()
+            plusBtn.getBoundsInScreen(rect)
+            LogRepository.add("Нашли иконку '+' (${plusBtn.viewIdResourceName ?: "без ID"}) в [${rect.left},${rect.top}][${rect.right},${rect.bottom}]. Нажимаем...")
+            performClickUpwards(plusBtn)
+            handler.postDelayed({ findAddCompletedAfterPlus(1) }, 1500)
             return
         }
 
-        if (attempt <= 8) {
-            LogRepository.add("Ждем кнопку '+' в правом верхнем углу Simpla ($attempt/8)")
-            handler.postDelayed({ clickTopPlusButton(attempt + 1) }, 1000)
-        } else {
-            LogRepository.add("ОШИБКА: кнопка '+' не найдена в Simpla.")
+        val screenWidth = resources.displayMetrics.widthPixels
+        val tapX = screenWidth * 0.81f
+        val tapY = 185f
+        LogRepository.add("Нажимаем на '+' по координатам [$tapX, $tapY]...")
+        tapAt(tapX, tapY) {
+            handler.postDelayed({ findAddCompletedAfterPlus(1) }, 1500)
         }
     }
 
-    private fun collectTopRightClickableNodes(
-        node: AccessibilityNodeInfo,
-        screenRect: Rect,
-        result: MutableList<Pair<AccessibilityNodeInfo, Rect>>
-    ) {
-        if (node.isClickable) {
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            if (rect.width() > 0 && rect.height() > 0 &&
-                rect.top < screenRect.height() * 0.16 &&
-                rect.left > screenRect.width() * 0.60
-            ) {
-                result.add(Pair(node, rect))
-            }
+    private fun collectTopRightIconButtons(node: AccessibilityNodeInfo, list: MutableList<AccessibilityNodeInfo>) {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val screenWidth = resources.displayMetrics.widthPixels
+        val hasText = !node.text.isNullOrEmpty()
+        val isMonthLabel = node.viewIdResourceName?.contains("tvMonth", ignoreCase = true) == true
+
+        if (!hasText && !isMonthLabel && node.isClickable &&
+            rect.top in 80..245 &&
+            rect.left > screenWidth * 0.65f &&
+            rect.width() in 40..200 &&
+            rect.height() in 40..200) {
+            list.add(node)
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            collectTopRightClickableNodes(child, screenRect, result)
+            collectTopRightIconButtons(child, list)
         }
     }
 
-    private fun findAddCompleted(attempt: Int) {
+    private fun findAddCompletedAfterPlus(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
 
-        // Если форма добавления уже открылась (видны поля etValue) — сразу заполняем её
         val fields = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/etValue")
         if (!fields.isNullOrEmpty()) {
             LogRepository.add("Форма тренировки уже открыта! Заполняем...")
@@ -471,12 +461,23 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
         val chAdd = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/chAddCompleted")
         if (!chAdd.isNullOrEmpty()) {
-            LogRepository.add("Нашли кнопку 'Добавить выполненную' (chAddCompleted). Нажимаем...")
+            LogRepository.add("Нашли кнопку добавления (chAddCompleted). Нажимаем...")
             performClickUpwards(chAdd.first())
             handler.postDelayed({ fillForm() }, 2000)
-        } else if (attempt <= 5) {
+            return
+        }
+
+        val addText = findNodeByTextOrDescContains(rootNode, "Выполненн")
+            ?: findNodeByTextOrDescContains(rootNode, "Добавить")
+        if (addText != null && performClickUpwards(addText)) {
+            LogRepository.add("Нажали пункт меню добавления. Ждем форму...")
+            handler.postDelayed({ fillForm() }, 2000)
+            return
+        }
+
+        if (attempt <= 5) {
             LogRepository.add("Ждем меню добавления в Simpla ($attempt/5)")
-            handler.postDelayed({ findAddCompleted(attempt + 1) }, 1000)
+            handler.postDelayed({ findAddCompletedAfterPlus(attempt + 1) }, 1000)
         } else {
             LogRepository.add("Пробуем заполнить форму напрямую...")
             fillForm()
