@@ -67,15 +67,37 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     // --- АВТОМАТИЗАЦИЯ ---
 
     fun startAutomation() {
-        LogRepository.add("Открываем Samsung Health...")
-        val intent = packageManager.getLaunchIntentForPackage("com.sec.android.app.shealth")
-        if (intent != null) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-            handler.postDelayed({ findLatestWorkout(1) }, 3000)
-        } else {
-            LogRepository.add("ОШИБКА: Samsung Health не найден!")
+        LogRepository.add("Сброс открытых окон...")
+        resetApps {
+            LogRepository.add("Открываем Samsung Health...")
+            val intent = packageManager.getLaunchIntentForPackage("com.sec.android.app.shealth")
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                startActivity(intent)
+                handler.postDelayed({ findLatestWorkout(1) }, 4000) // Даем больше времени на холодный старт
+            } else {
+                LogRepository.add("ОШИБКА: Samsung Health не найден!")
+            }
         }
+    }
+
+    // Функция для сброса состояния (нажимает "Назад" несколько раз)
+    private fun resetApps(onComplete: () -> Unit) {
+        var pressCount = 0
+        val maxPresses = 6
+        
+        fun pressBack() {
+            if (pressCount < maxPresses) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                pressCount++
+                handler.postDelayed({ pressBack() }, 300) // Задержка между нажатиями
+            } else {
+                // Дополнительно жмем "Домой" на всякий случай
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                handler.postDelayed(onComplete, 1000)
+            }
+        }
+        pressBack()
     }
 
     private fun findLatestWorkout(attempt: Int) {
@@ -86,6 +108,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             return
         }
 
+        // 1. Проверяем, есть ли уже список тренировок
         val workouts = rootNode.findAccessibilityNodeInfosByViewId("com.sec.android.app.shealth:id/workout_total_view")
         if (!workouts.isNullOrEmpty()) {
             LogRepository.add("Список тренировок найден на экране!")
@@ -93,6 +116,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             return
         }
 
+        // 2. Ищем плашку "Тренировки на этой неделе"
         val weekTile = rootNode.findAccessibilityNodeInfosByText("Тренировки на этой неделе")
         if (!weekTile.isNullOrEmpty()) {
             LogRepository.add("Нашли плашку 'Тренировки на этой неделе'. Нажимаем...")
@@ -100,18 +124,24 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             return
         }
 
+        // 3. Ищем вкладку "Активность" (только если мы на главном экране)
         val activityTabs = rootNode.findAccessibilityNodeInfosByText("Активность")
-        val workoutTabs = rootNode.findAccessibilityNodeInfosByText("Тренировки")
-        val targetTabList = if (!activityTabs.isNullOrEmpty()) activityTabs else workoutTabs
-
-        if (!targetTabList.isNullOrEmpty()) {
-            LogRepository.add("Нашли вкладку. Нажимаем...")
-            clickNodeAndRetry(targetTabList[0], attempt)
-            return
+        if (!activityTabs.isNullOrEmpty()) {
+            // Убеждаемся, что это действительно вкладка внизу, а не случайный текст
+            for (tab in activityTabs) {
+                if (tab.isClickable || tab.parent?.isClickable == true) {
+                    LogRepository.add("Нашли вкладку 'Активность'. Нажимаем...")
+                    clickNodeAndRetry(tab, attempt)
+                    return
+                }
+            }
         }
 
+        // 4. Ждем
         if (attempt <= 15) {
             handler.postDelayed({ findLatestWorkout(attempt + 1) }, 1500)
+        } else {
+            LogRepository.add("ОШИБКА: Не удалось найти вкладку или плашку тренировок.")
         }
     }
 
@@ -147,7 +177,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             LogRepository.add("Открываем детали тренировки. Ждем загрузки карты...")
             workoutNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             
-            // Начинаем проверять наличие кнопки "Поделиться" каждую секунду
             handler.postDelayed({ clickShareButton(1) }, 3000)
             
         } catch (e: Exception) {
@@ -164,18 +193,14 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (!shareBtn.isNullOrEmpty()) {
             LogRepository.add("Экран загрузился! Нашли кнопку 'Поделиться'. Нажимаем...")
             shareBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            
-            // Ждем 3 секунды, чтобы меню выехало
             handler.postDelayed({ clickMapGraphTab(1) }, 3000)
             
         } else if (attempt <= 15) {
-            // Если кнопки нет, значит экран еще грузится. Ждем 1 секунду и проверяем снова
-            LogRepository.add("Телефон думает... Ждем появления кнопки 'Поделиться' ($attempt/15)")
+            LogRepository.add("Ждем появления кнопки 'Поделиться' ($attempt/15)")
             handler.postDelayed({ clickShareButton(attempt + 1) }, 1000)
         } else {
-            LogRepository.add("ОШИБКА: Кнопка 'Поделиться' так и не появилась. Пробуем прокрутить вниз...")
-            rootNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            handler.postDelayed({ clickShareButton(1) }, 1000)
+            LogRepository.add("ОШИБКА: Кнопка 'Поделиться' так и не появилась.")
+            openSimpla()
         }
     }
 
@@ -199,7 +224,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             LogRepository.add("Ждем появления вкладки 'Карта/график' ($attempt/10)")
             handler.postDelayed({ clickMapGraphTab(attempt + 1) }, 1000)
         } else {
-            LogRepository.add("Вкладка 'Карта' не найдена. Жмем 'Сохранить' (возможно, она уже активна).")
+            LogRepository.add("Вкладка 'Карта' не найдена. Жмем 'Сохранить'.")
             clickSaveImageButton(1)
         }
     }
@@ -207,13 +232,17 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun clickSaveImageButton(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
         
+        // Ищем по тексту "Сохранить" и по описанию
         val saveBtnText = rootNode.findAccessibilityNodeInfosByText("Сохранить")
+        val saveBtnDesc = rootNode.findAccessibilityNodeInfosByText("Сохранить изображение")
         
-        if (!saveBtnText.isNullOrEmpty()) {
-            LogRepository.add("Нашли кнопку 'Сохранить'. Пытаемся нажать...")
+        val targetNodes = saveBtnText ?: saveBtnDesc
+
+        if (!targetNodes.isNullOrEmpty()) {
+            LogRepository.add("Нашли 'Сохранить'. Пытаемся нажать...")
             
             var success = false
-            for (node in saveBtnText) {
+            for (node in targetNodes) {
                 var clickableNode: AccessibilityNodeInfo? = node
                 while (clickableNode != null) {
                     if (clickableNode.isClickable) {
@@ -222,14 +251,15 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                     }
                     clickableNode = clickableNode.parent
                 }
+                if (!success) success = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 if (success) break
             }
 
             if (success) {
-                LogRepository.add("Нажали 'Сохранить'. Картинка сохраняется (ждем 3 секунды)...")
+                LogRepository.add("УСПЕХ! Нажали 'Сохранить'. Ждем 3 секунды...")
                 handler.postDelayed({ openSimpla() }, 3000)
             } else {
-                LogRepository.add("ОШИБКА: Текст 'Сохранить' есть, но клик не сработал. Идем в Simpla.")
+                LogRepository.add("ОШИБКА: Нашли текст, но система не дала нажать.")
                 openSimpla()
             }
 
@@ -237,18 +267,21 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             LogRepository.add("Ждем появления кнопки 'Сохранить' ($attempt/10)")
             handler.postDelayed({ clickSaveImageButton(attempt + 1) }, 1000)
         } else {
-            LogRepository.add("ОШИБКА: Кнопка 'Сохранить' не найдена. Идем в Simpla без фото.")
+            LogRepository.add("ОШИБКА: Кнопка 'Сохранить' так и не появилась. Идем в Simpla без фото.")
             openSimpla()
         }
     }
 
     private fun openSimpla() {
-        LogRepository.add("Открываем Simpla...")
-        val intent = packageManager.getLaunchIntentForPackage("com.simplerun.app")
-        if (intent != null) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-            handler.postDelayed({ clickAddWorkoutButton(1) }, 3000)
+        LogRepository.add("Сброс открытых окон перед запуском Simpla...")
+        resetApps {
+            LogRepository.add("Открываем Simpla...")
+            val intent = packageManager.getLaunchIntentForPackage("com.simplerun.app")
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                startActivity(intent)
+                handler.postDelayed({ clickAddWorkoutButton(1) }, 3000)
+            }
         }
     }
 
