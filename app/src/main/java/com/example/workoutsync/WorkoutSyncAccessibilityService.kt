@@ -1,50 +1,5 @@
 package com.example.workoutsync
 
-/*
- * ============================================================================
- * СВОДКА ПРОЕКТА SAMSUNG-TO-SIMPLA (ДЛЯ ПРОДОЛЖЕНИЯ РАЗРАБОТКИ)
- * ============================================================================
- * 1. ОПИСАНИЕ:
- *    Android-приложение на Kotlin (чистый Android SDK без сторонних библиотек,
- *    сборка через GitHub Actions в app-debug.apk). Использует AccessibilityService
- *    для автоматического переноса последней тренировки из Samsung Health в Simpla.
- *
- * 2. ПОЛНЫЙ АЛГОРИТМ РАБОТЫ (ЧТО УЖЕ ОТЛАЖЕНО И РАБОТАЕТ):
- *    - Этап 1 (Samsung Health): Открывает com.sec.android.app.shealth, переходит
- *      в "Активность" -> "Тренировки на этой неделе", считывает последнюю тренировку
- *      (тип, дистанцию, время старта, длительность в часах/минутах/секундах).
- *      Открывает тренировку -> "Поделиться" -> "Карта/график" -> нажимает по центру
- *      нижней панели на уровне кнопки "Отмена" (попадает точно в "Сохранить").
- *    - Этап 2 (Открытие формы в Simpla): Открывает com.simplerun.app, нажимает
- *      вкладку "Мой день" (main_my_day_events), нажимает '+' (addEvent), затем
- *      нажимает "Добавить выполненную" (chAddCompleted).
- *    - Этап 3 (Время начала и Длительность — ИСПРАВЛЕНО В ЭТОЙ ВЕРСИИ):
- *      * Время начала (llTrainingTime): открывает диалог, переключает на клавиатуру
- *        (android:id/toggle_mode), вводит часы и минуты старта, нажимает OK.
- *      * Длительность (llTrainingDuration): открывает диалог с 3 барабанами NumberPicker
- *        (часы, минуты, секунды). ВАЖНО: в NumberPicker простое ACTION_SET_TEXT не
- *        фиксирует значение внутри виджета, пока не произойдет потеря фокуса или
- *        прокрутка! Поэтому добавлена последовательная прокрутка (ACTION_SCROLL_FORWARD)
- *        или нажатие на нижнюю кнопку барабана + фиксация фокуса перед нажатием OK.
- *    - Этап 4 (Дистанция — ИСПРАВЛЕНО В ЭТОЙ ВЕРСИИ):
- *      * В структуре формы Simpla (из лога 16:56:04) поле дистанции отображается как:
- *        TextView(id=tvFieldName, t="Дистанция, км") и рядом TextView(id=tvFieldValue, t="-").
- *      * Это НЕ EditText на основном экране! Нужно нажать на tvFieldValue (или tvFieldName),
- *        чтобы открылось всплывающее окно ввода километров, ввести туда дистанцию и нажать OK.
- *      * В прошлой версии робот вставил "3.25" в первый попавшийся EditText (etTrainingTitle),
- *        поэтому дистанция осталась пустой!
- *    - Этап 5 (Сохранение, повторное открытие и фото):
- *      * Нажимает кнопку "СОХРАНИТЬ" (com.simplerun.app:id/save).
- *      * Находит созданную тренировку в списке "Мой день" (по дистанции "3.25" или "3,25"),
- *        открывает её на редактирование, прокручивает вниз до кнопки фото
- *        (com.simplerun.app:id/cvTrainingImage) и открывает галерею.
- *
- * 3. ТОЧКА ПРОДОЛЖЕНИЯ (ФИНАЛЬНЫЙ ШАГ):
- *    - После того как робот нажмет cvTrainingImage и откроется галерея, нужно
- *      выбрать самую первую (свежую) картинку маршрута и нажать финальное "СОХРАНИТЬ".
- * ============================================================================
- */
-
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
@@ -57,6 +12,65 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
+/**
+ * ============================================================================
+ * СВОДКА ПРОЕКТА: SAMSUNG-TO-SIMPLA (АВТОМАТИЧЕСКИЙ ПЕРЕНОС ТРЕНИРОВОК)
+ * ============================================================================
+ * 1. НАЗНАЧЕНИЕ:
+ *    Android-приложение на базе AccessibilityService без сторонних библиотек.
+ *    Считывает последнюю тренировку из Samsung Health (тип, дистанция, время
+ *    начала, длительность), сохраняет картинку карты маршрута в галерею,
+ *    открывает Simpla (com.simplerun.app), создает выполненную тренировку,
+ *    заполняет время старта, длительность и дистанцию, открывает карточку
+ *    повторно и прокручивает до кнопки добавления фото (cvTrainingImage).
+ *
+ * 2. СТЕК И СБОРКА:
+ *    - Язык: Kotlin, чистый Android SDK (minSdk 30, targetSdk 34).
+ *    - В app/build.gradle блок dependencies пуст — сборка работает быстро и без
+ *      внешних зависимостей через GitHub Actions (.github/workflows/build.yml).
+ *
+ * 3. ПОШАГОВЫЙ СЦЕНАРИЙ РАБОТЫ РОБОТА:
+ *    [ЭТАП 1: Samsung Health — сбор данных и карты]
+ *    - resetApps() -> запуск com.sec.android.app.shealth.
+ *    - findLatestWorkout() -> переход в 'Активность' -> 'Тренировки на этой неделе'
+ *      -> чтение первой карточки (viewId: workout_total_view).
+ *    - processWorkout() -> парсинг contentDescription (тип, км, длит., время старта).
+ *    - clickShareButton() -> нажатие 'Поделиться' (exercise_workout_result_share_button).
+ *    - clickMapGraphTab() -> выбор вкладки 'Карта/график'.
+ *    - clickSaveImageButton() -> поиск 'Отмена' и тап по центру нижней панели
+ *      ('Сохранить'), чтобы сохранить картинку карты в галерею.
+ *
+ *    [ЭТАП 2: Simpla — создание тренировки]
+ *    - openSimpla() -> resetApps() -> запуск com.simplerun.app.
+ *    - clickMyDayTab() -> переход во вкладку 'Мой день' (main_my_day_events).
+ *    - clickTopPlusButton() -> нажатие на верхний '+' (com.simplerun.app:id/addEvent).
+ *    - findAddCompleted() -> нажатие кнопки 'Добавить выполненную' (chAddCompleted).
+ *
+ *    [ЭТАП 3: Simpla — заполнение времени, длительности и дистанции]
+ *    - fillForm() -> поочередно запускает 3 шага:
+ *      1) Время начала: нажатие на llTrainingTime / tvTrainingTime -> переключение
+ *         циферблата на клавиатуру (android:id/toggle_mode) -> ввод часов и минут -> OK.
+ *      2) Длительность: нажатие на llTrainingDuration / tvTrainingDuration ->
+ *         пошаговая прокрутка трех барабанов NumberPicker (часы, минуты, секунды)
+ *         через ACTION_SCROLL_FORWARD -> подтверждение кнопкой OK.
+ *      3) Дистанция: нажатие на строку 'Дистанция, км' (tvFieldValue) -> ввод
+ *         километров во всплывающее окно -> подтверждение кнопкой OK.
+ *
+ *    [ЭТАП 4: Сохранение и переход к прикреплению карты]
+ *    - clickSaveAndReopen() -> нажатие 'СОХРАНИТЬ' (com.simplerun.app:id/save).
+ *    - findCreatedWorkoutInList() -> поиск созданной карточки по дистанции и
+ *      открытие её на редактирование.
+ *    - scrollAndFindPhoto() -> прокрутка вниз до cvTrainingImage и открытие галереи.
+ *
+ * 4. ТОЧКА ПРОДОЛЖЕНИЯ ДЛЯ СЛЕДУЮЩЕГО ЧАТА:
+ *    - Убедиться, что длительность (NumberPicker) и дистанция (tvFieldValue)
+ *      сохранились после нажатия OK.
+ *    - На шаге 'ОТКРЫЛАСЬ ГАЛЕРЕЯ' добавить выбор первой (самой свежей) картинки
+ *      маршрута из системного пикера и финальное нажатие 'СОХРАНИТЬ' в Simpla.
+ *    - Заменить жесткие координаты/проценты на относительные границы элементов
+ *      для универсальной работы на разных разрешениях экранов.
+ * ============================================================================
+ */
 class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     companion object {
@@ -67,7 +81,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private var inspectorMode = false
     private val handler = Handler(Looper.getMainLooper())
 
-    // Извлеченные данные тренировки из Samsung Health
+    // Извлеченные параметры тренировки из Samsung Health
     private var workoutType = ""
     private var workoutDistance = ""
     private var workoutStartHour = "12"
@@ -87,7 +101,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (event == null) return
         updateSettings()
 
-        // Режим инспектора: записывает в лог системные ID и координаты нажатых элементов
+        // Режим инспектора: записывает в лог параметры любого нажатого элемента на экране
         if (inspectorMode) {
             when (event.eventType) {
                 AccessibilityEvent.TYPE_VIEW_CLICKED,
@@ -111,6 +125,45 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Снимает полное дерево элементов текущего активного окна в лог.
+     * Вызывается долгим нажатием на поле лога в MainActivity.
+     */
+    fun dumpActiveWindowTree() {
+        val root = rootInActiveWindow
+        if (root == null) {
+            LogRepository.add("ДАМП: rootInActiveWindow == null")
+            return
+        }
+        LogRepository.add("=== ДАМП ДЕРЕВА (${root.packageName}) ===")
+        dumpNode(root, 0)
+        LogRepository.add("=== КОНЕЦ ДАМПА ===")
+    }
+
+    private fun dumpNode(node: AccessibilityNodeInfo, depth: Int) {
+        val indent = "  ".repeat(depth)
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val line = buildString {
+            append(indent)
+            append("└ ")
+            append(node.className?.toString()?.substringAfterLast('.') ?: "?")
+            node.viewIdResourceName?.let { append(" id=$it") }
+            node.text?.let { if (it.isNotEmpty()) append(" text=\"$it\"") }
+            node.contentDescription?.let { if (it.isNotEmpty()) append(" desc=\"$it\"") }
+            if (node.isClickable) append(" CLICKABLE")
+            append(" [${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
+        }
+        LogRepository.add(line)
+
+        if (depth > 25) return
+
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            dumpNode(child, depth + 1)
+        }
+    }
+
     override fun onInterrupt() {
         LogRepository.add("Служба прервана")
     }
@@ -121,7 +174,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     }
 
     // =========================================================================
-    // ЭТАП 1: ЗАПУСК И СЧИТЫВАНИЕ ДАННЫХ ИЗ SAMSUNG HEALTH
+    // ЭТАП 1: ЗАПУСК SAMSUNG HEALTH И СБОР ДАННЫХ ПОСЛЕДНЕЙ ТРЕНИРОВКИ
     // =========================================================================
 
     fun startAutomation() {
@@ -139,6 +192,10 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Закрывает открытые экраны в приложениях серией нажатий Назад и выходом на рабочий стол,
+     * чтобы Samsung Health и Simpla всегда открывались с чистого стартового экрана.
+     */
     private fun resetApps(onComplete: () -> Unit) {
         var pressCount = 0
         val maxPresses = 6
@@ -156,6 +213,10 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         pressBack()
     }
 
+    /**
+     * Находит на главном экране Samsung Health вкладку 'Активность' ->
+     * плашку 'Тренировки на этой неделе' -> карточку последней тренировки.
+     */
     private fun findLatestWorkout(attempt: Int) {
         val rootNode = rootInActiveWindow
         if (rootNode == null || rootNode.packageName != "com.sec.android.app.shealth") {
@@ -201,6 +262,11 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         handler.postDelayed({ findLatestWorkout(attempt + 1) }, 2500)
     }
 
+    /**
+     * Разбирает строку описания тренировки вида:
+     * "Ходьба, 3,25 км, 34 мин. 10 с, 13:01, понедельник, 30 ноября"
+     * Извлекает тип, дистанцию, длительность (ч, мин, с) и время начала (ЧЧ:ММ).
+     */
     private fun processWorkout(workoutNode: AccessibilityNodeInfo) {
         val desc = workoutNode.contentDescription?.toString() ?: ""
         if (desc.isEmpty()) return
@@ -208,20 +274,23 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         LogRepository.add("Найдена тренировка: $desc")
 
         try {
-            // Пример: "Ходьба, 3,25 км, 34 мин. 10 с, 13:01, понедельник, 30 ноября"
             val parts = desc.split(", ")
             workoutType = parts.getOrElse(0) { "" }
             workoutDistance = parts.getOrElse(1) { "0" }.replace(" км", "").replace(",", ".")
 
             val timeStr = parts.getOrElse(2) { "" }
-            workoutDurHours = Regex("(\d+)\s*час").find(timeStr)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            workoutDurMinutes = Regex("(\d+)\s*мин").find(timeStr)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            workoutDurSeconds = Regex("(\d+)\s*с").find(timeStr)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            workoutDurHours = Regex("""(\d+)\s*час""").find(timeStr)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            workoutDurMinutes = Regex("""(\d+)\s*мин""").find(timeStr)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            workoutDurSeconds = Regex("""(\d+)\s*с""").find(timeStr)?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
-            val startTimeMatch = Regex("(\d{1,2}):(\d{2})").find(desc)
-            if (startTimeMatch != null) {
-                workoutStartHour = startTimeMatch.groupValues[1].padStart(2, '0')
-                workoutStartMinute = startTimeMatch.groupValues[2].padStart(2, '0')
+            val startTimePart = parts.firstOrNull { Regex("""^\d{1,2}:\d{2}$""").matches(it.trim()) }
+            if (startTimePart != null) {
+                val hm = startTimePart.trim().split(":")
+                workoutStartHour = hm.getOrElse(0) { "12" }.padStart(2, '0')
+                workoutStartMinute = hm.getOrElse(1) { "00" }.padStart(2, '0')
+            } else {
+                workoutStartHour = "12"
+                workoutStartMinute = "00"
             }
 
             LogRepository.add("Данные: $workoutType, $workoutDistance км, старт $workoutStartHour:$workoutStartMinute, длит. $workoutDurHours ч $workoutDurMinutes мин $workoutDurSeconds с")
@@ -238,12 +307,14 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     private fun clickShareButton(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
+
         val shareBtn = rootNode.findAccessibilityNodeInfosByViewId("com.sec.android.app.shealth:id/exercise_workout_result_share_button")
 
         if (!shareBtn.isNullOrEmpty()) {
             LogRepository.add("Экран загрузился! Нашли кнопку 'Поделиться'. Нажимаем...")
             performClickUpwards(shareBtn.first())
             handler.postDelayed({ clickMapGraphTab(1) }, 3000)
+
         } else if (attempt <= 15) {
             LogRepository.add("Ждем появления кнопки 'Поделиться' ($attempt/15)")
             handler.postDelayed({ clickShareButton(attempt + 1) }, 1000)
@@ -276,17 +347,14 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Сохраняет картинку маршрута на экране предпросмотра Samsung Health.
+     * Находит кнопку 'Отмена' на нижней панели [Отмена | Сохранить | Поделиться]
+     * и нажимает по центру экрана на той же высоте (ровно в 'Сохранить').
+     */
     private fun clickSaveImageButton(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
 
-        val saveNode = findNodeByTextOrDescContains(rootNode, "Сохранить")
-        if (saveNode != null && performClickUpwards(saveNode)) {
-            LogRepository.add("УСПЕХ! Нашли и нажали 'Сохранить'. Ждем 3 секунды...")
-            handler.postDelayed({ openSimpla() }, 3000)
-            return
-        }
-
-        // Резервный клик: находим "Отмена" и бьем по центру панели ("Сохранить")
         val cancelNodes = rootNode.findAccessibilityNodeInfosByText("Отмена")
         if (!cancelNodes.isNullOrEmpty()) {
             val rect = Rect()
@@ -294,25 +362,26 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             val screenWidth = resources.displayMetrics.widthPixels.toFloat()
             val tapX = screenWidth / 2f
             val tapY = rect.centerY().toFloat()
+
             LogRepository.add("Нашли 'Отмена', нажимаем по центру панели ('Сохранить') в точке [$tapX, $tapY]...")
-            performTap(tapX, tapY)
+            performTapAt(tapX, tapY)
             handler.postDelayed({ openSimpla() }, 3000)
             return
         }
 
         if (attempt <= 15) {
             if (attempt % 5 == 0) {
-                LogRepository.add("Ждем появления кнопки 'Сохранить' ($attempt/15)")
+                LogRepository.add("Ждем появления нижней панели с 'Отмена' ($attempt/15)")
             }
             handler.postDelayed({ clickSaveImageButton(attempt + 1) }, 1000)
         } else {
-            LogRepository.add("ОШИБКА: 'Сохранить' не найдена. Идем в Simpla без фото.")
+            LogRepository.add("ОШИБКА: панель с кнопкой 'Сохранить' не найдена. Идем в Simpla без фото.")
             openSimpla()
         }
     }
 
     // =========================================================================
-    // ЭТАП 2: ПЕРЕХОД В SIMPLA И ОТКРЫТИЕ ФОРМЫ ТРЕНИРОВКИ
+    // ЭТАП 2: ЗАПУСК SIMPLA И ОТКРЫТИЕ ФОРМЫ СОЗДАНИЯ ТРЕНИРОВКИ
     // =========================================================================
 
     private fun openSimpla() {
@@ -342,7 +411,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (!myDayById.isNullOrEmpty()) {
             LogRepository.add("Нашли вкладку 'Мой день' по ID. Нажимаем...")
             performClickUpwards(myDayById.first())
-            handler.postDelayed({ clickPlusButton(1) }, 2000)
+            handler.postDelayed({ clickTopPlusButton(1) }, 2000)
             return
         }
 
@@ -354,26 +423,34 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun clickPlusButton(attempt: Int) {
+    /**
+     * Нажимает на верхнюю кнопку '+' (com.simplerun.app:id/addEvent) на экране 'Мой день'.
+     */
+    private fun clickTopPlusButton(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
 
-        // Точный поиск иконки '+' по её ID addEvent
-        val addEventBtn = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/addEvent")
-        if (!addEventBtn.isNullOrEmpty()) {
-            LogRepository.add("Нашли иконку '+' (addEvent). Нажимаем...")
-            performClickUpwards(addEventBtn.first())
+        val plusById = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/addEvent")
+        if (!plusById.isNullOrEmpty()) {
+            val rect = Rect()
+            plusById.first().getBoundsInScreen(rect)
+            LogRepository.add("Нашли иконку '+' (addEvent) в [${rect.left},${rect.top}][${rect.right},${rect.bottom}]. Нажимаем...")
+            performClickUpwards(plusById.first())
             handler.postDelayed({ findAddCompleted(1) }, 1500)
             return
         }
 
-        if (attempt <= 6) {
-            LogRepository.add("Ждем иконку '+' в Simpla ($attempt/6)")
-            handler.postDelayed({ clickPlusButton(attempt + 1) }, 1000)
+        if (attempt <= 8) {
+            LogRepository.add("Ждем кнопку '+' (addEvent) в Simpla ($attempt/8)")
+            handler.postDelayed({ clickTopPlusButton(attempt + 1) }, 1000)
         } else {
-            LogRepository.add("ОШИБКА: иконка '+' (addEvent) не найдена.")
+            LogRepository.add("ОШИБКА: Кнопка '+' (addEvent) не найдена.")
         }
     }
 
+    /**
+     * Выбирает режим 'Добавить выполненную' (com.simplerun.app:id/chAddCompleted)
+     * в открывшейся форме события.
+     */
     private fun findAddCompleted(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
         val chAdd = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/chAddCompleted")
@@ -381,43 +458,47 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (!chAdd.isNullOrEmpty()) {
             LogRepository.add("Нашли кнопку добавления (chAddCompleted). Нажимаем...")
             performClickUpwards(chAdd.first())
-            handler.postDelayed({ startFillingSimplaForm() }, 2000)
+            handler.postDelayed({ fillForm() }, 2000)
         } else if (attempt <= 5) {
             LogRepository.add("Ждем кнопку 'Добавить выполненную' ($attempt/5)")
             handler.postDelayed({ findAddCompleted(attempt + 1) }, 1000)
         } else {
-            LogRepository.add("ОШИБКА: кнопка chAddCompleted не найдена.")
+            LogRepository.add("ОШИБКА: Кнопка 'Добавить выполненную' не найдена.")
         }
     }
 
     // =========================================================================
-    // ЭТАП 3: ЗАПОЛНЕНИЕ ВРЕМЕНИ СТАРТА, ДИСТАНЦИИ И ДЛИТЕЛЬНОСТИ В SIMPLA
-    // Порядок: 1) Время старта -> 2) Дистанция -> 3) Длительность -> 4) Сохранить
+    // ЭТАП 3: ЗАПОЛНЕНИЕ ВРЕМЕНИ СТАРТА, ДЛИТЕЛЬНОСТИ И ДИСТАНЦИИ В SIMPLA
     // =========================================================================
 
-    private fun startFillingSimplaForm() {
+    private fun fillForm() {
         val rootNode = rootInActiveWindow ?: return
 
-        // Шаг 3.1: Открываем "Время" (llTrainingTime) для ввода времени начала тренировки
-        val timeContainer = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/llTrainingTime")
-        if (!timeContainer.isNullOrEmpty() && performClickUpwards(timeContainer.first())) {
+        // Шаг 3.1: Открываем поле 'Время' (время начала тренировки)
+        val timeRow = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/llTrainingTime")
+        val timeValue = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/tvTrainingTime")
+        val targetTimeNode = timeRow?.firstOrNull() ?: timeValue?.firstOrNull()
+
+        if (targetTimeNode != null && performClickUpwards(targetTimeNode)) {
             LogRepository.add("Открываем поле 'Время' (старт: $workoutStartHour:$workoutStartMinute)...")
-            handler.postDelayed({ switchTimePickerToKeyboard(1) }, 1500)
+            handler.postDelayed({ switchTimeToKeyboardAndFill() }, 1500)
         } else {
-            LogRepository.add("Поле 'Время' не найдено, переходим к дистанции...")
-            openDistanceField()
+            LogRepository.add("Не нашли поле 'Время', переходим к длительности...")
+            openDurationField()
         }
     }
 
-    private fun switchTimePickerToKeyboard(attempt: Int) {
+    /**
+     * Переключает круговой циферблат TimePicker на ручной ввод с клавиатуры
+     * через системную кнопку android:id/toggle_mode.
+     */
+    private fun switchTimeToKeyboardAndFill() {
         val rootNode = rootInActiveWindow ?: return
         val toggleBtn = rootNode.findAccessibilityNodeInfosByViewId("android:id/toggle_mode")
         if (!toggleBtn.isNullOrEmpty()) {
             LogRepository.add("Переключаем выбор времени на клавиатуру...")
             performClickUpwards(toggleBtn.first())
             handler.postDelayed({ fillStartTimeInputs() }, 1000)
-        } else if (attempt <= 3) {
-            handler.postDelayed({ switchTimePickerToKeyboard(attempt + 1) }, 800)
         } else {
             fillStartTimeInputs()
         }
@@ -437,160 +518,154 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 editTexts[1].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, argsM)
 
                 LogRepository.add("Ввели время начала: $workoutStartHour:$workoutStartMinute")
+            } else {
+                LogRepository.add("ОШИБКА: не нашли 2 поля для ввода времени старта (найдено: ${editTexts.size})")
             }
 
-            val okBtn = rootNode.findAccessibilityNodeInfosByViewId("android:id/button1")
-                ?: rootNode.findAccessibilityNodeInfosByText("OK")
-            if (!okBtn.isNullOrEmpty()) {
-                performClickUpwards(okBtn.first())
-            }
+            clickDialogOk(rootNode)
         } catch (e: Exception) {
             LogRepository.add("ОШИБКА ввода времени начала: ${e.message}")
         }
-        // Переходим к вводу дистанции
-        handler.postDelayed({ openDistanceField() }, 1500)
-    }
-
-    // Шаг 3.2: Ввод дистанции (в Simpla это кликабельный блок с tvFieldValue рядом с "Дистанция, км")
-    private fun openDistanceField() {
-        val rootNode = rootInActiveWindow ?: return
-
-        val fieldValues = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/tvFieldValue")
-        if (!fieldValues.isNullOrEmpty()) {
-            LogRepository.add("Нажимаем на поле значения дистанции (tvFieldValue)...")
-            performClickUpwards(fieldValues.first())
-            handler.postDelayed({ fillDistanceDialog() }, 1500)
-            return
-        }
-
-        val distLabels = rootNode.findAccessibilityNodeInfosByText("Дистанция")
-        if (!distLabels.isNullOrEmpty()) {
-            LogRepository.add("Нажимаем на строку 'Дистанция'...")
-            performClickUpwards(distLabels.first())
-            handler.postDelayed({ fillDistanceDialog() }, 1500)
-            return
-        }
-
-        LogRepository.add("Поле дистанции не найдено, переходим к длительности...")
-        openDurationField()
-    }
-
-    private fun fillDistanceDialog() {
-        val rootNode = rootInActiveWindow ?: return
-
-        // Выводим элементы открывшегося окна дистанции в лог для контроля
-        val diag = mutableListOf<String>()
-        dumpCompactStructure(rootNode, diag)
-        LogRepository.add("Окно дистанции: ${diag.take(20).joinToString(" | ")}")
-
-        val editTexts = mutableListOf<AccessibilityNodeInfo>()
-        collectNodesByClass(rootNode, "android.widget.EditText", editTexts)
-
-        // Ищем свободное поле ввода (исключая название и описание тренировки, если диалог наложен поверх формы)
-        val dialogEdit = editTexts.firstOrNull {
-            val id = it.viewIdResourceName ?: ""
-            !id.contains("etTrainingTitle") && !id.contains("etTrainingDescription") && !id.contains("etNote") && !id.contains("etEvent")
-        }
-
-        if (dialogEdit != null) {
-            val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutDistance) }
-            dialogEdit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            LogRepository.add("Ввели дистанцию: $workoutDistance")
-
-            val okBtn = rootNode.findAccessibilityNodeInfosByViewId("android:id/button1")
-                ?: rootNode.findAccessibilityNodeInfosByText("OK")
-            if (!okBtn.isNullOrEmpty()) {
-                performClickUpwards(okBtn.first())
-                LogRepository.add("Подтвердили дистанцию (OK)")
-            }
-        } else {
-            LogRepository.add("ОШИБКА: в окне дистанции не найдено отдельное поле ввода!")
-        }
-
-        // Переходим к длительности
         handler.postDelayed({ openDurationField() }, 1500)
     }
 
-    // Шаг 3.3: Открытие и установка длительности в барабанах NumberPicker
+    /**
+     * Шаг 3.2: Открывает диалог 'Длительность' (com.simplerun.app:id/llTrainingDuration).
+     */
     private fun openDurationField() {
         val rootNode = rootInActiveWindow ?: return
+        val durRow = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/llTrainingDuration")
+        val durValue = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/tvTrainingDuration")
+        val targetDurNode = durRow?.firstOrNull() ?: durValue?.firstOrNull()
 
-        val durContainer = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/llTrainingDuration")
-        if (!durContainer.isNullOrEmpty() && performClickUpwards(durContainer.first())) {
+        if (targetDurNode != null && performClickUpwards(targetDurNode)) {
             LogRepository.add("Открываем поле 'Длительность' ($workoutDurHours ч $workoutDurMinutes мин $workoutDurSeconds с)...")
             handler.postDelayed({ fillDurationPickers() }, 1500)
         } else {
-            LogRepository.add("Поле 'Длительность' не найдено, переходим к сохранению...")
-            clickSaveAndReopen()
+            LogRepository.add("Не нашли поле 'Длительность', переходим к дистанции...")
+            openDistanceField()
         }
     }
 
+    /**
+     * Выставляет значения в 3 барабанах NumberPicker [Часы : Минуты : Секунды].
+     * ВАЖНО: стандартный Android NumberPicker не сохраняет значение при вводе через
+     * ACTION_SET_TEXT, если его не прокрутили. Поэтому используем пошаговую прокрутку
+     * ACTION_SCROLL_FORWARD (каждый шаг увеличивает значение на +1).
+     */
     private fun fillDurationPickers() {
         val rootNode = rootInActiveWindow ?: return
-        try {
-            val pickers = mutableListOf<AccessibilityNodeInfo>()
-            collectNodesByClass(rootNode, "android.widget.NumberPicker", pickers)
-            LogRepository.add("Найдено барабанов NumberPicker: ${pickers.size}")
+        val pickers = mutableListOf<AccessibilityNodeInfo>()
+        collectNodesByClass(rootNode, "android.widget.NumberPicker", pickers)
 
-            if (pickers.size >= 3) {
-                // Важно: в NumberPicker Android значение сохраняется только при реальной прокрутке
-                // или нажатии на нижнюю кнопку барабана (ACTION_SCROLL_FORWARD)
-                spinNumberPicker(pickers[0], workoutDurHours) {
-                    spinNumberPicker(pickers[1], workoutDurMinutes) {
-                        spinNumberPicker(pickers[2], workoutDurSeconds) {
-                            confirmDurationDialog()
-                        }
+        LogRepository.add("Найдено барабанов NumberPicker: ${pickers.size}")
+
+        if (pickers.size >= 3) {
+            // Сортируем барабаны слева направо по координате X: [0]=Часы, [1]=Минуты, [2]=Секунды
+            val sortedPickers = pickers.sortedBy {
+                val r = Rect()
+                it.getBoundsInScreen(r)
+                r.left
+            }
+
+            scrollPickerSteps(sortedPickers[0], workoutDurHours, "часы") {
+                scrollPickerSteps(sortedPickers[1], workoutDurMinutes, "минуты") {
+                    scrollPickerSteps(sortedPickers[2], workoutDurSeconds, "секунды") {
+                        handler.postDelayed({
+                            val currentRoot = rootInActiveWindow
+                            if (currentRoot != null) {
+                                LogRepository.add("Подтверждаем длительность (OK)...")
+                                clickDialogOk(currentRoot)
+                            }
+                            handler.postDelayed({ openDistanceField() }, 1500)
+                        }, 500)
                     }
                 }
-                return
             }
-        } catch (e: Exception) {
-            LogRepository.add("ОШИБКА установки длительности: ${e.message}")
+        } else {
+            LogRepository.add("ОШИБКА: барабаны длительности не найдены.")
+            clickDialogOk(rootNode)
+            handler.postDelayed({ openDistanceField() }, 1500)
         }
-        confirmDurationDialog()
     }
 
-    // Прокручивает один барабан NumberPicker на заданное число шагов (каждый шаг ~40 мс)
-    private fun spinNumberPicker(picker: AccessibilityNodeInfo, targetValue: Int, onDone: () -> Unit) {
-        if (targetValue <= 0) {
+    /**
+     * Пошагово прокручивает один барабан NumberPicker вперед на заданное число шагов.
+     */
+    private fun scrollPickerSteps(
+        picker: AccessibilityNodeInfo,
+        steps: Int,
+        label: String,
+        onDone: () -> Unit
+    ) {
+        if (steps <= 0) {
             onDone()
             return
         }
+        LogRepository.add("Крутим барабан '$label' на $steps шагов...")
         var currentStep = 0
+
         fun step() {
-            if (currentStep < targetValue) {
-                // ACTION_SCROLL_FORWARD прокручивает барабан на +1 деление
-                val scrolled = picker.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-                if (!scrolled) {
-                    // Запасной вариант: тап в нижнюю треть барабана (на цифру "1")
-                    val rect = Rect()
-                    picker.getBoundsInScreen(rect)
-                    performTap(rect.centerX().toFloat(), rect.bottom - (rect.height() * 0.2f))
-                }
+            if (currentStep < steps) {
+                picker.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
                 currentStep++
                 handler.postDelayed({ step() }, 45)
             } else {
-                LogRepository.add("Выставили значение $targetValue в барабане")
-                handler.postDelayed({ onDone() }, 200)
+                onDone()
             }
         }
         step()
     }
 
-    private fun confirmDurationDialog() {
+    /**
+     * Шаг 3.3: Открывает поле 'Дистанция, км' (tvFieldValue) на экране формы Simpla.
+     */
+    private fun openDistanceField() {
         val rootNode = rootInActiveWindow ?: return
-        val okBtn = rootNode.findAccessibilityNodeInfosByViewId("android:id/button1")
-            ?: rootNode.findAccessibilityNodeInfosByText("OK")
-        if (!okBtn.isNullOrEmpty()) {
-            LogRepository.add("Подтверждаем длительность (OK)...")
-            performClickUpwards(okBtn.first())
+
+        val distValueNodes = rootNode.findAccessibilityNodeInfosByViewId("com.simplerun.app:id/tvFieldValue")
+        val distLabelNodes = rootNode.findAccessibilityNodeInfosByText("Дистанция")
+
+        val targetNode = distValueNodes?.firstOrNull() ?: distLabelNodes?.firstOrNull()
+
+        if (targetNode != null && performClickUpwards(targetNode)) {
+            LogRepository.add("Открыли окно ввода дистанции ($workoutDistance км)...")
+            handler.postDelayed({ fillDistanceDialog() }, 1500)
+        } else {
+            LogRepository.add("ОШИБКА: не нашли строку 'Дистанция, км' (tvFieldValue). Пробуем сохранить как есть...")
+            clickSaveAndReopen()
         }
-        // После закрытия окна длительности нажимаем СОХРАНИТЬ на самой форме
-        handler.postDelayed({ clickSaveAndReopen() }, 1500)
+    }
+
+    /**
+     * Вводит значение дистанции во всплывающее окно и нажимает OK.
+     */
+    private fun fillDistanceDialog() {
+        val rootNode = rootInActiveWindow ?: return
+        val editTexts = mutableListOf<AccessibilityNodeInfo>()
+        collectNodesByClass(rootNode, "android.widget.EditText", editTexts)
+
+        if (editTexts.isNotEmpty()) {
+            val targetEdit = editTexts.last()
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, workoutDistance)
+            }
+            targetEdit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            LogRepository.add("Ввели дистанцию: $workoutDistance")
+            handler.postDelayed({
+                val currentRoot = rootInActiveWindow
+                if (currentRoot != null) clickDialogOk(currentRoot)
+                handler.postDelayed({ clickSaveAndReopen() }, 1500)
+            }, 500)
+        } else {
+            LogRepository.add("ОШИБКА: поле ввода внутри диалога дистанции не найдено.")
+            clickDialogOk(rootNode)
+            handler.postDelayed({ clickSaveAndReopen() }, 1500)
+        }
     }
 
     // =========================================================================
-    // ЭТАП 4: СОХРАНЕНИЕ ТРЕНИРОВКИ И ПЕРЕХОД К ВЫБОРУ ФОТО
+    // ЭТАП 4: СОХРАНЕНИЕ ТРЕНИРОВКИ И ПЕРЕХОД К ВЫБОРУ ФОТО КАРТЫ
     // =========================================================================
 
     private fun clickSaveAndReopen(attempt: Int = 1) {
@@ -611,23 +686,25 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun findCreatedWorkoutInList(attempt: Int) {
         val rootNode = rootInActiveWindow ?: return
 
-        val commaDist = workoutDistance.replace(".", ",")
-        val textNodes = rootNode.findAccessibilityNodeInfosByText(workoutDistance)
-            ?: rootNode.findAccessibilityNodeInfosByText(commaDist)
+        val commaDistance = workoutDistance.replace(".", ",")
+        var textNodes = rootNode.findAccessibilityNodeInfosByText(commaDistance)
+        if (textNodes.isNullOrEmpty()) {
+            textNodes = rootNode.findAccessibilityNodeInfosByText(workoutDistance)
+        }
 
         if (!textNodes.isNullOrEmpty()) {
             if (performClickUpwards(textNodes.first())) {
-                LogRepository.add("Открыли тренировку на редактирование.")
+                LogRepository.add("Открыли созданную тренировку на редактирование.")
                 handler.postDelayed({ scrollAndFindPhoto(1) }, 2000)
                 return
             }
         }
 
         if (attempt <= 10) {
-            LogRepository.add("Ждем тренировку в списке по '$workoutDistance' ($attempt/10)")
+            LogRepository.add("Ждем тренировку в списке по '$commaDistance' / '$workoutDistance' ($attempt/10)")
             handler.postDelayed({ findCreatedWorkoutInList(attempt + 1) }, 1500)
         } else {
-            LogRepository.add("ОШИБКА: созданная тренировка не найдена в списке по '$workoutDistance'.")
+            LogRepository.add("ОШИБКА: созданная тренировка не найдена в списке.")
         }
     }
 
@@ -650,44 +727,38 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     }
 
     // =========================================================================
-    // ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ
+    // ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ДЛЯ ПОИСКА, КЛИКОВ И ЖЕСТОВ
     // =========================================================================
 
-    private fun dumpCompactStructure(node: AccessibilityNodeInfo, list: MutableList<String>) {
-        val id = node.viewIdResourceName?.substringAfterLast('/') ?: "-"
-        val text = node.text?.toString()?.trim()?.take(25) ?: "-"
-        val cls = node.className?.toString()?.substringAfterLast('.') ?: "?"
-        if (id != "-" || text != "-") {
-            list.add("$cls(id=$id,t=$text)")
+    private fun clickDialogOk(rootNode: AccessibilityNodeInfo) {
+        val okBtn = rootNode.findAccessibilityNodeInfosByViewId("android:id/button1")
+        if (!okBtn.isNullOrEmpty()) {
+            performClickUpwards(okBtn.first())
+            return
         }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            dumpCompactStructure(child, list)
+        val okText = rootNode.findAccessibilityNodeInfosByText("OK")
+        if (!okText.isNullOrEmpty()) {
+            performClickUpwards(okText.first())
+            return
+        }
+        val okRu = rootNode.findAccessibilityNodeInfosByText("ОК")
+        if (!okRu.isNullOrEmpty()) {
+            performClickUpwards(okRu.first())
         }
     }
 
-    private fun collectNodesByClass(node: AccessibilityNodeInfo, className: String, list: MutableList<AccessibilityNodeInfo>) {
+    private fun collectNodesByClass(
+        node: AccessibilityNodeInfo,
+        className: String,
+        result: MutableList<AccessibilityNodeInfo>
+    ) {
         if (node.className?.toString() == className) {
-            list.add(node)
+            result.add(node)
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            collectNodesByClass(child, className, list)
+            collectNodesByClass(child, className, result)
         }
-    }
-
-    private fun findNodeByTextOrDescContains(node: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
-        val text = node.text?.toString() ?: ""
-        val desc = node.contentDescription?.toString() ?: ""
-        if (text.contains(query, ignoreCase = true) || desc.contains(query, ignoreCase = true)) {
-            return node
-        }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val found = findNodeByTextOrDescContains(child, query)
-            if (found != null) return found
-        }
-        return null
     }
 
     private fun performClickUpwards(node: AccessibilityNodeInfo): Boolean {
@@ -701,7 +772,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
-    private fun performTap(x: Float, y: Float) {
+    private fun performTapAt(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
