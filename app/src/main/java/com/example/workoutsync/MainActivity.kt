@@ -1,5 +1,6 @@
 package com.example.workoutsync
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -14,9 +15,8 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
     private lateinit var statusText: TextView
     private lateinit var includeYesterdayCheckbox: CheckBox
@@ -24,9 +24,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var logScrollView: ScrollView
     private lateinit var inspectorSwitch: Switch
 
-    private val logListener: () -> Unit = {
+    private val logListener: (String) -> Unit = { fullText ->
         runOnUiThread {
-            logTextView.text = LogRepository.getAllText()
+            logTextView.text = fullText
             logScrollView.post { logScrollView.fullScroll(View.FOCUS_DOWN) }
         }
     }
@@ -41,7 +41,7 @@ class MainActivity : AppCompatActivity() {
         logScrollView = findViewById(R.id.logScrollView)
         inspectorSwitch = findViewById(R.id.inspectorSwitch)
 
-        // По умолчанию галочка "Вчера" всегда снята при открытии
+        // По умолчанию галочка "Вчера" всегда снята
         includeYesterdayCheckbox.isChecked = false
 
         inspectorSwitch.isChecked = LogRepository.inspectorMode
@@ -88,7 +88,7 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.copyLogButton).setOnClickListener {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("WorkoutSync Log", LogRepository.getAllText()))
+            clipboard.setPrimaryClip(ClipData.newPlainText("WorkoutSync Log", LogRepository.getAll()))
             Toast.makeText(this, "Лог скопирован", Toast.LENGTH_SHORT).show()
         }
 
@@ -96,7 +96,7 @@ class MainActivity : AppCompatActivity() {
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_SUBJECT, "WorkoutSync Log")
-                putExtra(Intent.EXTRA_TEXT, LogRepository.getAllText())
+                putExtra(Intent.EXTRA_TEXT, LogRepository.getAll())
             }
             startActivity(Intent.createChooser(sendIntent, "Отправить лог"))
         }
@@ -110,7 +110,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateServiceStatus()
         LogRepository.setListener(logListener)
-        logTextView.text = LogRepository.getAllText()
+        logTextView.text = LogRepository.getAll()
     }
 
     override fun onPause() {
