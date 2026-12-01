@@ -1334,27 +1334,34 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     }
 
     // ==================== ПАРСИНГ И ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ====================
-    private fun parseSamsungWorkoutDescription(desc: String): WorkoutData? {
+       private fun parseSamsungWorkoutDescription(desc: String): WorkoutData? {
         val distRegex = Regex("""(\d+[.,]\d+)\s*км""", RegexOption.IGNORE_CASE)
         val distMatch = distRegex.find(desc) ?: return null
-        val distanceKm = distMatch.groupValues.replace(',', '.').toDoubleOrNull() ?: return null
+        val distanceKm = distMatch.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
+
         val timeRegex = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
         val timeMatch = timeRegex.find(desc) ?: return null
         val startTime = String.format(
             Locale.US,
             "%02d:%02d",
-            timeMatch.groupValues.toInt(),
-            timeMatch.groupValues.toInt()
+            timeMatch.groupValues[1].toInt(),
+            timeMatch.groupValues[2].toInt()
         )
+
         val (hours, minutes, seconds) = parseDurationRussian(desc)
         if (hours == 0 && minutes == 0 && seconds == 0) return null
+
         val parsedDate = parseRussianDateFromSamsung(desc)
+
         val type = when {
             desc.contains("Бег", ignoreCase = true) -> "Бег"
             desc.contains("Велосипед", ignoreCase = true) -> "Велосипед"
             else -> "Ходьба"
         }
-        val uniqueId = "${parsedDate.year}-${parsedDate.monthIndex + 1}-${parsedDate.day}_${startTime}_${String.format(Locale.US, "%.2f", distanceKm)}"
+
+        val uniqueId = "${parsedDate.year}-${parsedDate.monthIndex + 1}-${parsedDate.day}_" +
+            "${startTime}_${String.format(Locale.US, "%.2f", distanceKm)}"
+
         return WorkoutData(
             id = uniqueId,
             type = type,
@@ -1374,31 +1381,47 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         var h = 0
         var m = 0
         var s = 0
-        Regex("""(\d+)\s*ч""").find(text)?.let { h = it.groupValues.toIntOrNull() ?: 0 }
-        Regex("""(\d+)\s*мин""").find(text)?.let { m = it.groupValues.toIntOrNull() ?: 0 }
-        Regex("""(\d+)\s*с""").find(text)?.let { s = it.groupValues.toIntOrNull() ?: 0 }
+        Regex("""(\d+)\s*ч""").find(text)?.let { h = it.groupValues[1].toIntOrNull() ?: 0 }
+        Regex("""(\d+)\s*мин""").find(text)?.let { m = it.groupValues[1].toIntOrNull() ?: 0 }
+        Regex("""(\d+)\s*с\b""").find(text)?.let { s = it.groupValues[1].toIntOrNull() ?: 0 }
         return Triple(h, m, s)
     }
 
     private fun parseRussianDateFromSamsung(desc: String): ParsedDate {
         val cal = Calendar.getInstance()
+
         if (desc.contains("Сегодня", ignoreCase = true)) {
-            return ParsedDate(cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH), cal.get(Calendar.YEAR), "Сегодня")
+            return ParsedDate(
+                cal.get(Calendar.DAY_OF_MONTH),
+                cal.get(Calendar.MONTH),
+                cal.get(Calendar.YEAR),
+                "Сегодня"
+            )
         }
         if (desc.contains("Вчера", ignoreCase = true)) {
             cal.add(Calendar.DAY_OF_YEAR, -1)
-            return ParsedDate(cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH), cal.get(Calendar.YEAR), "Вчера")
+            return ParsedDate(
+                cal.get(Calendar.DAY_OF_MONTH),
+                cal.get(Calendar.MONTH),
+                cal.get(Calendar.YEAR),
+                "Вчера"
+            )
         }
+
         val months = mapOf(
             "янв" to 0, "фев" to 1, "мар" to 2, "апр" to 3,
             "мая" to 4, "май" to 4, "июн" to 5, "июл" to 6,
             "авг" to 7, "сен" to 8, "окт" to 9, "ноя" to 10, "дек" to 11
         )
-        val dateRegex = Regex("""(\d{1,2})\s+(янв|фев|мар|апр|мая|май|июн|июл|авг|сен|окт|ноя|дек)[а-я]*""", RegexOption.IGNORE_CASE)
+
+        val dateRegex = Regex(
+            """(\d{1,2})\s+(янв|фев|мар|апр|мая|май|июн|июл|авг|сен|окт|ноя|дек)[а-я]*""",
+            RegexOption.IGNORE_CASE
+        )
         val match = dateRegex.find(desc)
         if (match != null) {
-            val day = match.groupValues.toIntOrNull() ?: cal.get(Calendar.DAY_OF_MONTH)
-            val mKey = match.groupValues.lowercase(Locale("ru"))
+            val day = match.groupValues[1].toIntOrNull() ?: cal.get(Calendar.DAY_OF_MONTH)
+            val mKey = match.groupValues[2].lowercase(Locale.forLanguageTag("ru"))
             val monthIdx = months[mKey] ?: cal.get(Calendar.MONTH)
             var year = cal.get(Calendar.YEAR)
             if (monthIdx > cal.get(Calendar.MONTH) + 1) {
@@ -1406,7 +1429,13 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             }
             return ParsedDate(day, monthIdx, year, match.value)
         }
-        return ParsedDate(cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH), cal.get(Calendar.YEAR), "Сегодня")
+
+        return ParsedDate(
+            cal.get(Calendar.DAY_OF_MONTH),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.YEAR),
+            "Сегодня"
+        )
     }
     private fun isWithinPeriod(workout: WorkoutData, days: Int): Boolean {
         val now = Calendar.getInstance().apply {
