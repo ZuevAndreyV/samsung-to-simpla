@@ -413,11 +413,11 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 return
             }
         }
-        if (attempt < 22) {
-            if (attempt == 5 || attempt == 12) {
-                LogRepository.add("⏳ Экран экспорта еще прогружается (попытка ${attempt + 1}/22)...")
+        if (attempt < 12) {
+            if (attempt == 3 || attempt == 7) {
+                LogRepository.add("⏳ Экран экспорта еще прогружается (попытка ${attempt + 1}/12)...")
             }
-            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 650L)
+            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 500L)
             return
         }
         if (hasExportControls) {
@@ -462,13 +462,13 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 previewReady = true
             }
         }
-        if ((tabSelected && previewReady) || (previewReady && saveEnabled && attempt >= 2)) {
+        if ((tabSelected && previewReady) || (previewReady && saveEnabled && attempt >= 1)) {
             LogRepository.add("✅ Превью карты прогружено, сохраняю изображение...")
-            handler.postDelayed({ saveSamsungShareImage() }, 1400L)
+            handler.postDelayed({ saveSamsungShareImage() }, 800L)
             return
         }
-        if (attempt < 12) {
-            if (attempt == 3 && !tabSelected) {
+        if (attempt < 8) {
+            if (attempt == 2 && !tabSelected) {
                 for (r in roots) {
                     val tab = findNodeByText(r, "Карта/график", exact = false)
                     if (tab != null) {
@@ -480,7 +480,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                     }
                 }
             }
-            handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 650L)
+            handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 400L)
         } else {
             LogRepository.add("⚠️ Завершаю ожидание карты, перехожу к сохранению")
             saveSamsungShareImage()
@@ -854,8 +854,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    // 🔧 FIX: Убран прямой ввод текста (ACTION_SET_TEXT), который "залипал" на соседних значениях.
-    // Теперь сразу используем надежную прокрутку барабана до нужного числа.
     private fun setSingleDurationField(
         picker: AccessibilityNodeInfo,
         targetValue: Int,
@@ -1167,9 +1165,10 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (candidateNode != null) {
             val rect = Rect()
             candidateNode.getBoundsInScreen(rect)
-            longPressAt(rect.centerX().toFloat(), rect.centerY().toFloat())
-            LogRepository.add("🖼️ Long-press по первой карте в галерее (x=${rect.centerX()}, y=${rect.centerY()})")
-            handler.postDelayed({ confirmGallerySelection(0) }, 1800)
+            // 🔧 FIX: Используем обычный клик вместо long press
+            tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
+            LogRepository.add("🖼️ Клик по первой карте в галерее (x=${rect.centerX()}, y=${rect.centerY()})")
+            handler.postDelayed({ confirmGallerySelection(0) }, 1200)
             return
         }
         if (attempt < 4) {
@@ -1178,9 +1177,9 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
         val tapX = dm.widthPixels * 0.165f
         val tapY = dm.heightPixels * 0.44f
-        LogRepository.add("🖼️ Резервный long-press по плитке галереи (x=${tapX.toInt()}, y=${tapY.toInt()})")
-        longPressAt(tapX, tapY)
-        handler.postDelayed({ confirmGallerySelection(0) }, 1800)
+        LogRepository.add("🖼️ Резервный клик по плитке галереи (x=${tapX.toInt()}, y=${tapY.toInt()})")
+        tapAt(tapX, tapY)
+        handler.postDelayed({ confirmGallerySelection(0) }, 1200)
     }
 
     private fun confirmGallerySelection(attempt: Int) {
@@ -1199,16 +1198,16 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                     }
                     clickNodeOrParent(n)
                     LogRepository.add("✅ Нажато «$txt» в галерее, жду загрузки фото в Simpla...")
-                    handler.postDelayed({ saveSimplaFinalWithPhoto(0) }, 3000)
+                    handler.postDelayed({ saveSimplaFinalWithPhoto(0) }, 2500)
                     return
                 }
             }
         }
         if (attempt < 8) {
-            handler.postDelayed({ confirmGallerySelection(attempt + 1) }, 1000)
+            handler.postDelayed({ confirmGallerySelection(attempt + 1) }, 800)
         } else {
             LogRepository.add("ℹ️ Кнопка «Готово» не найдена за 8 попыток, перехожу к сохранению")
-            handler.postDelayed({ saveSimplaFinalWithPhoto(0) }, 2200)
+            handler.postDelayed({ saveSimplaFinalWithPhoto(0) }, 1800)
         }
     }
 
