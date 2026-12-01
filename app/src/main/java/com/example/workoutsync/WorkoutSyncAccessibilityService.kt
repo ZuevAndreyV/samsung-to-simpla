@@ -548,24 +548,51 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     // ==================== ЭТАП 2: SIMPLA (СОЗДАНИЕ ЗАПИСИ) ====================
 
-    private fun startSimplaEntry() {
+        private fun startSimplaEntry() {
         if (!isRunning) return
         LogRepository.add("📲 Запускаю Simpla...")
         launchAppClean("com.simplerun.app")
-        waitForScreenReady(
-            stepName = "Главный экран Simpla",
-            maxAttempts = 14,
-            delayMs = 750L,
-            predicate = { r ->
-                val pkg = r.packageName?.toString() ?: ""
-                pkg == "com.simplerun.app" &&
-                    (findNodeById(r, "com.simplerun.app:id/main_my_day_events") != null ||
-                        findNodeById(r, "com.simplerun.app:id/addEvent") != null ||
-                        findNodeByText(r, "Мой день", exact = false) != null)
-            },
-            onReady = { openSimplaMyDay(0) },
-            onTimeout = { openSimplaMyDay(0) }
-        )
+        
+        // Ждем 2.5 секунды, чтобы приложение открылось, и начинаем сброс на главный экран
+        handler.postDelayed({
+            resetSimplaToMainScreen(1)
+        }, 2500L)
+    }
+
+    // 🔧 НОВАЯ ФУНКЦИЯ: Умный сброс на главный экран Simpla
+    private fun resetSimplaToMainScreen(attempt: Int) {
+        if (!isRunning) return
+        val root = rootInActiveWindow ?: run {
+            if (attempt < 5) {
+                handler.postDelayed({ resetSimplaToMainScreen(attempt + 1) }, 1000)
+            } else {
+                LogRepository.add("❌ Simpla не загрузилась")
+                isRunning = false
+            }
+            return
+        }
+
+        val pkg = root.packageName?.toString() ?: ""
+        if (pkg != "com.simplerun.app") {
+             // Если мы случайно вышли из Simpla, нужно подождать или запустить снова
+             if (attempt < 5) handler.postDelayed({ resetSimplaToMainScreen(attempt + 1) }, 1000)
+             return
+        }
+
+        // Проверяем, на главном ли мы экране. 
+        // Ищем кнопку "+" (addEvent), вкладку "Мой день" (main_my_day_events) или текст "Мой день"
+        val isMainScreen = findNodeById(root, "com.simplerun.app:id/addEvent") != null ||
+                           findNodeById(root, "com.simplerun.app:id/main_my_day_events") != null ||
+                           findNodeByText(root, "Мой день", exact = true) != null
+
+        if (isMainScreen) {
+            LogRepository.add("✅ Мы на главном экране Simpla (попытка $attempt)")
+            openSimplaMyDay(0) // Переходим к нажатию на "Мой день" (или сразу к "+")
+        } else {
+            LogRepository.add("🔙 Сброс на главный экран Simpla (нажимаю Назад, попытка $attempt/5)")
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            handler.postDelayed({ resetSimplaToMainScreen(attempt + 1) }, 1200)
+        }
     }
 
     private fun openSimplaMyDay(attempt: Int) {
