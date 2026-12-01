@@ -251,7 +251,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             rect.left
         }
         if (topBarIcons.size >= 3) {
-            val secondIcon = topBarIcons
+            val secondIcon = topBarIcons[1]
             val rect = Rect()
             secondIcon.getBoundsInScreen(rect)
             clickNodeOrParent(secondIcon)
@@ -703,8 +703,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             handler.postDelayed({ openSimplaDurationPicker() }, 1000)
             return
         }
-        val hourEdit = edits
-        val minuteEdit = edits
+        val hourEdit = edits[0]
+        val minuteEdit = edits[1]
         hourEdit.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         hourEdit.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         handler.postDelayed({
@@ -805,9 +805,9 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             }
         if (pickers.size >= 3) {
             LogRepository.add("⌨️ Ввожу длительность: ${workout.hours}ч ${workout.minutes}м ${workout.seconds}с")
-            setSingleDurationField(pickers, workout.hours, "Часы") {
-                setSingleDurationField(pickers, workout.minutes, "Минуты") {
-                    setSingleDurationField(pickers, workout.seconds, "Секунды") {
+            setSingleDurationField(pickers[0], workout.hours, "Часы") {
+                setSingleDurationField(pickers[1], workout.minutes, "Минуты") {
+                    setSingleDurationField(pickers[2], workout.seconds, "Секунды") {
                         handler.postDelayed({
                             val okBtn = rootInActiveWindow?.let {
                                 findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true)
@@ -821,8 +821,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             }
         } else if (pickers.size == 2) {
             LogRepository.add("⌨️ Ввожу длительность (2 барабана): ${workout.hours}ч ${workout.minutes}м")
-            setSingleDurationField(pickers, workout.hours, "Часы") {
-                setSingleDurationField(pickers, workout.minutes, "Минуты") {
+            setSingleDurationField(pickers[0], workout.hours, "Часы") {
+                setSingleDurationField(pickers[1], workout.minutes, "Минуты") {
                     handler.postDelayed({
                         val okBtn = rootInActiveWindow?.let {
                             findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true)
@@ -1338,7 +1338,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val distRegex = Regex("""(\d+[.,]\d+)\s*км""", RegexOption.IGNORE_CASE)
         val distMatch = distRegex.find(desc) ?: return null
         val distanceKm = distMatch.groupValues.replace(',', '.').toDoubleOrNull() ?: return null
-        val timeRegex = Regex("""\b(?\d|2[0-3]):([0-5]\d)\b""")
+        val timeRegex = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
         val timeMatch = timeRegex.find(desc) ?: return null
         val startTime = String.format(
             Locale.US,
