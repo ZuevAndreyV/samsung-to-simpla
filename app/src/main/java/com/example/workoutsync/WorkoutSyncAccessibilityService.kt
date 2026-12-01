@@ -367,7 +367,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-               // ==================== ЭТАП 1.2: ЭКСПОРТ КАРТЫ SAMSUNG HEALTH ====================
+    // ==================== ЭТАП 1.2: ЭКСПОРТ КАРТЫ SAMSUNG HEALTH ====================
     private fun waitForExportScreenAndSelectMapTab(attempt: Int) {
         if (!isRunning) return
         val dm = resources.displayMetrics
@@ -383,24 +383,46 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (tabBarNode != null) {
             val rect = Rect()
             tabBarNode.getBoundsInScreen(rect)
-            // Проверяем, что панель вкладок уже встала на свое финальное место (анимация появления закончилась)
             if (rect.top in (dm.heightPixels * 0.50).toInt()..(dm.heightPixels * 0.65).toInt()) {
-                LogRepository.add("🗺️ Экран экспорта открыт, жду 1.2с завершения анимации...")
+                LogRepository.add("🗺️ Экран экспорта открыт, жду завершения анимации...")
                 handler.postDelayed({
-                    val tapX = dm.widthPixels * 0.75f
-                    val tapY = rect.centerY().toFloat()
-                    LogRepository.add("🗺️ Нажимаю «Карта/график» (x=${tapX.toInt()}, y=${tapY.toInt()})")
-                    tapAt(tapX, tapY)
-                    handler.postDelayed({ waitForMapPreviewLoaded(0) }, 1200L)
-                }, 1200L)
+                    tabBarNode.refresh()
+                    // Собираем даже скрытые дочерние узлы внутри extended_share_tab через прямой обход getChild()
+                    val tabChildren = mutableListOf<AccessibilityNodeInfo>()
+                    collectAllNodes(tabBarNode, tabChildren)
+                    val rightTab = tabChildren.filter { n ->
+                        val r = Rect()
+                        n.getBoundsInScreen(r)
+                        r.width() in 120..(dm.widthPixels / 2) &&
+                            r.height() in 60..220 &&
+                            r.centerX() > dm.widthPixels * 0.5
+                    }.maxByOrNull { n ->
+                        val r = Rect()
+                        n.getBoundsInScreen(r)
+                        r.centerX()
+                    }
+
+                    if (rightTab != null) {
+                        val r = Rect()
+                        rightTab.getBoundsInScreen(r)
+                        val clicked = clickNodeOrParent(rightTab)
+                        LogRepository.add("🗺️ Нажимаю «Карта/график» (click=$clicked, x=${r.centerX()}, y=${r.centerY()})")
+                        if (!clicked) tapAt(r.centerX().toFloat(), r.centerY().toFloat(), 150L)
+                    } else {
+                        val tapX = dm.widthPixels * 0.75f
+                        val tapY = rect.centerY().toFloat()
+                        LogRepository.add("🗺️ Тап по «Карта/график» (x=${tapX.toInt()}, y=${tapY.toInt()})")
+                        tapAt(tapX, tapY, 150L)
+                    }
+                    handler.postDelayed({ waitForMapPreviewLoaded(0) }, 1400L)
+                }, 1300L)
                 return
             }
         }
 
         if (attempt < 25) {
-            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 400L)
+            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 350L)
         } else {
-            dumpCurrentScreenToLog("Не нажалась Карта/график")
             LogRepository.add("❌ Экран экспорта изображения так и не загрузился")
             isRunning = false
         }
@@ -408,7 +430,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     private fun waitForMapPreviewLoaded(attempt: Int) {
         if (!isRunning) return
-        // Даем карте 2.4 секунды (2 * 1200 мс) на полную прогрузку тайлов маршрута
         if (attempt < 1) {
             handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 1200L)
             return
@@ -417,23 +438,41 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         saveSamsungShareImage()
     }
 
-        private fun saveSamsungShareImage() {
+    private fun saveSamsungShareImage() {
         if (!isRunning) return
         val dm = resources.displayMetrics
-        var saveY = 2104f
+        var barNode: AccessibilityNodeInfo? = null
+
         for (r in getAllWindowRoots()) {
             if (r.packageName?.toString() != "com.sec.android.app.shealth") continue
-            val bar = findNodeById(r, "com.sec.android.app.shealth:id/extended_share_edit_app_bar")
-            if (bar != null) {
-                val rect = Rect()
-                bar.getBoundsInScreen(rect)
-                if (!rect.isEmpty) saveY = rect.centerY().toFloat()
-                break
+            barNode = findNodeById(r, "com.sec.android.app.shealth:id/extended_share_edit_app_bar")
+            if (barNode != null) break
+        }
+
+        if (barNode != null) {
+            val barChildren = mutableListOf<AccessibilityNodeInfo>()
+            collectAllNodes(barNode, barChildren)
+            // Кнопка «Сохранить» находится в центре/левой части панели (x ~ 491)
+            val saveBtn = barChildren.firstOrNull { n ->
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                n != barNode && r.width() in 80..450 && r.height() in 60..200 && r.centerX() < dm.widthPixels * 0.65
+            }
+            if (saveBtn != null) {
+                val r = Rect()
+                saveBtn.getBoundsInScreen(r)
+                val clicked = saveBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                LogRepository.add("💾 Нажимаю «Сохранить» (ACTION_CLICK=$clicked, x=${r.centerX()}, y=${r.centerY()})")
+                if (!clicked) tapAt(r.centerX().toFloat(), r.centerY().toFloat(), 150L)
+                handler.postDelayed({ startSimplaEntry() }, 3500L)
+                return
             }
         }
+
         val saveX = dm.widthPixels * 0.455f
-        LogRepository.add("💾 Нажимаю «Сохранить» (x=${saveX.toInt()}, y=${saveY.toInt()})")
-        tapAt(saveX, saveY)
+        val saveY = 2104f
+        LogRepository.add("💾 Тап «Сохранить» (x=${saveX.toInt()}, y=${saveY.toInt()})")
+        tapAt(saveX, saveY, 150L)
         handler.postDelayed({ startSimplaEntry() }, 3500L)
     }
 
