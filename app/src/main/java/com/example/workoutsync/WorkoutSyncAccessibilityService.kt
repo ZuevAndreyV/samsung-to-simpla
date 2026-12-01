@@ -367,36 +367,38 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-           private fun waitForExportScreenAndSelectMapTab(attempt: Int) {
+               // ==================== ЭТАП 1.2: ЭКСПОРТ КАРТЫ SAMSUNG HEALTH ====================
+    private fun waitForExportScreenAndSelectMapTab(attempt: Int) {
         if (!isRunning) return
         val dm = resources.displayMetrics
         val roots = getAllWindowRoots()
 
         var tabBarNode: AccessibilityNodeInfo? = null
-        var hasBottomBar = false
-
         for (r in roots) {
             if (r.packageName?.toString() != "com.sec.android.app.shealth") continue
             tabBarNode = findNodeById(r, "com.sec.android.app.shealth:id/extended_share_tab")
-            hasBottomBar = findNodeById(r, "com.sec.android.app.shealth:id/extended_share_edit_app_bar") != null ||
-                findNodeById(r, "com.sec.android.app.shealth:id/extended_share_scroll_view") != null
             if (tabBarNode != null) break
         }
 
-        if (tabBarNode != null && hasBottomBar) {
+        if (tabBarNode != null) {
             val rect = Rect()
             tabBarNode.getBoundsInScreen(rect)
-            // Вкладка «Карта/график» находится в правой части extended_share_tab (75% ширины = 810px на 1080p)
-            val tapX = dm.widthPixels * 0.75f
-            val tapY = rect.centerY().toFloat()
-            LogRepository.add("🗺️ Экран экспорта открыт (extended_share_tab). Нажимаю «Карта/график» (x=${tapX.toInt()}, y=${tapY.toInt()})")
-            tapAt(tapX, tapY)
-            handler.postDelayed({ waitForMapPreviewLoaded(0) }, 600L)
-            return
+            // Проверяем, что панель вкладок уже встала на свое финальное место (анимация появления закончилась)
+            if (rect.top in (dm.heightPixels * 0.50).toInt()..(dm.heightPixels * 0.65).toInt()) {
+                LogRepository.add("🗺️ Экран экспорта открыт, жду 1.2с завершения анимации...")
+                handler.postDelayed({
+                    val tapX = dm.widthPixels * 0.75f
+                    val tapY = rect.centerY().toFloat()
+                    LogRepository.add("🗺️ Нажимаю «Карта/график» (x=${tapX.toInt()}, y=${tapY.toInt()})")
+                    tapAt(tapX, tapY)
+                    handler.postDelayed({ waitForMapPreviewLoaded(0) }, 1200L)
+                }, 1200L)
+                return
+            }
         }
 
-        if (attempt < 20) {
-            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 350L)
+        if (attempt < 25) {
+            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 400L)
         } else {
             dumpCurrentScreenToLog("Не нажалась Карта/график")
             LogRepository.add("❌ Экран экспорта изображения так и не загрузился")
@@ -406,24 +408,23 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     private fun waitForMapPreviewLoaded(attempt: Int) {
         if (!isRunning) return
-        // Даем 1.4 секунды на отрисовку подложки карты и сразу переходим к сохранению
-        if (attempt < 2) {
-            handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 700L)
+        // Даем карте 2.4 секунды (2 * 1200 мс) на полную прогрузку тайлов маршрута
+        if (attempt < 1) {
+            handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 1200L)
             return
         }
-        LogRepository.add("✅ Превью карты готово, сохраняю...")
+        LogRepository.add("✅ Карта прогружена, сохраняю...")
         saveSamsungShareImage()
     }
 
     private fun saveSamsungShareImage() {
         if (!isRunning) return
         val dm = resources.displayMetrics
-        // Координаты кнопки «Сохранить» из инспектора: Rect(324, 2048 - 659, 2160) -> центр (491, 2104)
         val saveX = dm.widthPixels * 0.455f
         val saveY = dm.heightPixels * 0.899f
         LogRepository.add("💾 Нажимаю «Сохранить» (x=${saveX.toInt()}, y=${saveY.toInt()})")
         tapAt(saveX, saveY)
-        handler.postDelayed({ startSimplaEntry() }, 1800L)
+        handler.postDelayed({ startSimplaEntry() }, 2200L)
     }
 
     // ==================== ЭТАП 2: SIMPLA (СОЗДАНИЕ ЗАПИСИ) ====================
@@ -811,45 +812,68 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         handler.postDelayed({ stepPickerFallback(picker, targetValue, label, attempts + 1, onComplete) }, 150)
     }
 
+        // ==================== ЭТАП 2.3: ДИСТАНЦИЯ В SIMPLA ====================
     private fun openSimplaDistanceInput() {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openSimplaDistanceInput() })
-        val editField = findNodeByClass(root, "android.widget.EditText")
-        if (editField != null) {
-            clickNodeOrParent(editField)
-            LogRepository.add("📏 Открыт ввод дистанции")
-            handler.postDelayed({ fillSimplaDistance() }, 1000)
-        } else {
-            val distLabel = findNodeByText(root, "Дистанция", exact = false)
-            if (distLabel != null) {
-                clickNodeOrParent(distLabel)
-                LogRepository.add("📏 Клик по label «Дистанция», жду поле ввода...")
-                handler.postDelayed({ fillSimplaDistance() }, 1500)
-            } else {
-                LogRepository.add("❌ Не найдено поле дистанции")
-                isRunning = false
+
+        // Сначала ищем саму строку дистанции (не хватаем верхний EditText названия тренировки!)
+        val distRow = findNodeById(root, "com.simplerun.app:id/llTrainingDistance")
+            ?: findNodeById(root, "com.simplerun.app:id/llDistance")
+            ?: findNodeByText(root, "Дистанция", exact = false)
+
+        if (distRow != null) {
+            val clicked = clickNodeOrParent(distRow)
+            if (!clicked) {
+                val rect = Rect()
+                distRow.getBoundsInScreen(rect)
+                val dm = resources.displayMetrics
+                tapAt(dm.widthPixels * 0.75f, rect.centerY().toFloat())
             }
+            LogRepository.add("📏 Нажата строка «Дистанция», жду диалог ввода...")
+            handler.postDelayed({ fillSimplaDistance(0) }, 1100)
+        } else {
+            LogRepository.add("❌ Не найдена строка «Дистанция»")
+            isRunning = false
         }
     }
-    private fun fillSimplaDistance() {
+
+    private fun fillSimplaDistance(attempt: Int) {
         if (!isRunning) return
         val workout = currentWorkout ?: return
-        val root = rootInActiveWindow ?: return retry({ fillSimplaDistance() })
-        val edit = findNodeByClass(root, "android.widget.EditText")
-        if (edit != null) {
+
+        // Ищем EditText во всех окнах (всплывающий диалог «Дистанция, км» открывается в отдельном окне)
+        val allEdits = mutableListOf<AccessibilityNodeInfo>()
+        for (r in getAllWindowRoots()) {
+            allEdits.addAll(findAllNodesByClass(r, "android.widget.EditText"))
+        }
+
+        // Берем сфокусированное поле в диалоге или последнее добавленное поле
+        val targetEdit = allEdits.firstOrNull { it.isFocused } ?: allEdits.lastOrNull()
+
+        if (targetEdit != null) {
+            targetEdit.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            targetEdit.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             val distStr = String.format(Locale.US, "%.2f", workout.distanceKm)
-            setNodeTextAndCommit(edit, distStr)
+            setNodeTextAndCommit(targetEdit, distStr)
             LogRepository.add("⌨️ Введена дистанция: $distStr км")
             handler.postDelayed({
-                val okBtn = rootInActiveWindow?.let {
-                    findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true)
+                for (r in getAllWindowRoots()) {
+                    val okBtn = findNodeByText(r, "OK", exact = true) ?: findNodeByText(r, "ОК", exact = true)
+                    if (okBtn != null) {
+                        clickNodeOrParent(okBtn)
+                        LogRepository.add("✅ Нажато OK в окне дистанции")
+                        break
+                    }
                 }
-                if (okBtn != null) clickNodeOrParent(okBtn)
                 handler.postDelayed({ saveSimplaInitialCard() }, 1000)
             }, 600)
+        } else if (attempt < 5) {
+            LogRepository.add("⏳ Поле ввода дистанции ещё не появилось (${attempt + 1}/5)...")
+            handler.postDelayed({ fillSimplaDistance(attempt + 1) }, 800)
         } else {
-            LogRepository.add("⏳ Поле ввода дистанции ещё не появилось, жду...")
-            handler.postDelayed({ fillSimplaDistance() }, 1000)
+            LogRepository.add("❌ Не удалось найти поле ввода дистанции")
+            isRunning = false
         }
     }
 
