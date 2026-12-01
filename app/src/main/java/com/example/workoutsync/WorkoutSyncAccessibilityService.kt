@@ -367,55 +367,37 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-       private fun waitForExportScreenAndSelectMapTab(attempt: Int) {
+           private fun waitForExportScreenAndSelectMapTab(attempt: Int) {
         if (!isRunning) return
         val dm = resources.displayMetrics
         val roots = getAllWindowRoots()
 
-        var mapTabRect: Rect? = null
-        var hasBottomSaveBar = false
+        var tabBarNode: AccessibilityNodeInfo? = null
+        var hasBottomBar = false
 
         for (r in roots) {
             if (r.packageName?.toString() != "com.sec.android.app.shealth") continue
-            val allNodes = mutableListOf<AccessibilityNodeInfo>()
-            collectAllNodes(r, allNodes)
-
-            for (n in allNodes) {
-                val rect = Rect()
-                n.getBoundsInScreen(rect)
-                if (rect.isEmpty) continue
-
-                // Ищем блок вкладки «Карта/график» (по данным инспектора: Rect(548, 1321 - 1072, 1475))
-                if (rect.left >= dm.widthPixels * 0.45 &&
-                    rect.right >= dm.widthPixels * 0.85 &&
-                    rect.top in (dm.heightPixels * 0.52).toInt()..(dm.heightPixels * 0.62).toInt() &&
-                    rect.height() in 90..220
-                ) {
-                    mapTabRect = rect
-                }
-
-                // Ищем нижнюю панель с кнопкой «Сохранить» (по данным инспектора: Rect(324, 2048 - 659, 2160))
-                if (rect.top in (dm.heightPixels * 0.84).toInt()..(dm.heightPixels * 0.95).toInt() &&
-                    rect.height() in 70..180 &&
-                    rect.width() in 200..500
-                ) {
-                    hasBottomSaveBar = true
-                }
-            }
+            tabBarNode = findNodeById(r, "com.sec.android.app.shealth:id/extended_share_tab")
+            hasBottomBar = findNodeById(r, "com.sec.android.app.shealth:id/extended_share_edit_app_bar") != null ||
+                findNodeById(r, "com.sec.android.app.shealth:id/extended_share_scroll_view") != null
+            if (tabBarNode != null) break
         }
 
-        if (mapTabRect != null && hasBottomSaveBar) {
-            val tapX = mapTabRect.centerX().toFloat()
-            val tapY = mapTabRect.centerY().toFloat()
-            LogRepository.add("🗺️ Экран экспорта открыт! Нажимаю «Карта/график» (x=${tapX.toInt()}, y=${tapY.toInt()})")
+        if (tabBarNode != null && hasBottomBar) {
+            val rect = Rect()
+            tabBarNode.getBoundsInScreen(rect)
+            // Вкладка «Карта/график» находится в правой части extended_share_tab (75% ширины = 810px на 1080p)
+            val tapX = dm.widthPixels * 0.75f
+            val tapY = rect.centerY().toFloat()
+            LogRepository.add("🗺️ Экран экспорта открыт (extended_share_tab). Нажимаю «Карта/график» (x=${tapX.toInt()}, y=${tapY.toInt()})")
             tapAt(tapX, tapY)
             handler.postDelayed({ waitForMapPreviewLoaded(0) }, 600L)
             return
         }
 
         if (attempt < 20) {
-            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 400L)
-          } else {
+            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 350L)
+        } else {
             dumpCurrentScreenToLog("Не нажалась Карта/график")
             LogRepository.add("❌ Экран экспорта изображения так и не загрузился")
             isRunning = false
@@ -424,66 +406,19 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     private fun waitForMapPreviewLoaded(attempt: Int) {
         if (!isRunning) return
-        val dm = resources.displayMetrics
-        val roots = getAllWindowRoots()
-        var previewReady = false
-
-        for (r in roots) {
-            if (r.packageName?.toString() != "com.sec.android.app.shealth") continue
-            val allNodes = mutableListOf<AccessibilityNodeInfo>()
-            collectAllNodes(r, allNodes)
-            previewReady = allNodes.any { n ->
-                val rect = Rect()
-                n.getBoundsInScreen(rect)
-                rect.width() > dm.widthPixels * 0.55 &&
-                    rect.height() > dm.heightPixels * 0.18 &&
-                    rect.top >= (dm.heightPixels * 0.12).toInt() &&
-                    rect.bottom <= (dm.heightPixels * 0.56).toInt()
-            }
-            if (previewReady) break
-        }
-
-        if (previewReady && attempt >= 1) {
-            LogRepository.add("✅ Превью карты прогружено, сохраняю...")
-            handler.postDelayed({ saveSamsungShareImage() }, 500L)
+        // Даем 1.4 секунды на отрисовку подложки карты и сразу переходим к сохранению
+        if (attempt < 2) {
+            handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 700L)
             return
         }
-
-        if (attempt < 6) {
-            handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 400L)
-        } else {
-            saveSamsungShareImage()
-        }
+        LogRepository.add("✅ Превью карты готово, сохраняю...")
+        saveSamsungShareImage()
     }
 
     private fun saveSamsungShareImage() {
         if (!isRunning) return
         val dm = resources.displayMetrics
-        val roots = getAllWindowRoots()
-
-        for (r in roots) {
-            if (r.packageName?.toString() != "com.sec.android.app.shealth") continue
-            val allNodes = mutableListOf<AccessibilityNodeInfo>()
-            collectAllNodes(r, allNodes)
-            val saveContainer = allNodes.firstOrNull { n ->
-                val rect = Rect()
-                n.getBoundsInScreen(rect)
-                rect.left in (dm.widthPixels * 0.25).toInt()..(dm.widthPixels * 0.40).toInt() &&
-                    rect.right in (dm.widthPixels * 0.55).toInt()..(dm.widthPixels * 0.72).toInt() &&
-                    rect.top in (dm.heightPixels * 0.85).toInt()..(dm.heightPixels * 0.94).toInt() &&
-                    rect.height() in 70..180
-            }
-            if (saveContainer != null) {
-                val rect = Rect()
-                saveContainer.getBoundsInScreen(rect)
-                LogRepository.add("💾 Нажимаю «Сохранить» по контейнеру (x=${rect.centerX()}, y=${rect.centerY()})")
-                tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
-                handler.postDelayed({ startSimplaEntry() }, 1800L)
-                return
-            }
-        }
-
-        // Резервный клик строго по центру bounds кнопки «Сохранить» из инспектора (491, 2104)
+        // Координаты кнопки «Сохранить» из инспектора: Rect(324, 2048 - 659, 2160) -> центр (491, 2104)
         val saveX = dm.widthPixels * 0.455f
         val saveY = dm.heightPixels * 0.899f
         LogRepository.add("💾 Нажимаю «Сохранить» (x=${saveX.toInt()}, y=${saveY.toInt()})")
