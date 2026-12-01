@@ -25,14 +25,13 @@ class MainActivity : Activity() {
     private lateinit var scrollView: ScrollView
     private lateinit var daysPeriodEdit: EditText
     private lateinit var inspectorSwitch: Switch
-    private lateinit var autoSaveSwitch: Switch
     private lateinit var enableServiceButton: Button
     private lateinit var clearHistoryButton: Button
     private lateinit var clearLogButton: Button
     private lateinit var copyLogButton: Button
     private lateinit var shareLogButton: Button
     private lateinit var startSyncButton: Button
-    private lateinit var stopSyncButton: Button // ✅ Добавлено
+    private lateinit var stopSyncButton: Button
 
     private val handler = Handler(Looper.getMainLooper())
     private var lastLogCount = -1
@@ -57,20 +56,18 @@ class MainActivity : Activity() {
         scrollView = findViewById(R.id.scrollView)
         daysPeriodEdit = findViewById(R.id.daysPeriodEdit)
         inspectorSwitch = findViewById(R.id.inspectorSwitch)
-        autoSaveSwitch = findViewById(R.id.autoSaveSwitch)
         enableServiceButton = findViewById(R.id.enableServiceButton)
         clearHistoryButton = findViewById(R.id.clearHistoryButton)
         clearLogButton = findViewById(R.id.clearLogButton)
         copyLogButton = findViewById(R.id.copyLogButton)
         shareLogButton = findViewById(R.id.shareLogButton)
         startSyncButton = findViewById(R.id.startSyncButton)
-        stopSyncButton = findViewById(R.id.stopSyncButton) // ✅ Добавлено
+        stopSyncButton = findViewById(R.id.stopSyncButton)
 
         val prefs = getSharedPreferences("workout_sync_prefs", Context.MODE_PRIVATE)
         val savedDays = prefs.getInt("sync_days_period", 2)
         daysPeriodEdit.setText(savedDays.toString())
         inspectorSwitch.isChecked = prefs.getBoolean("inspector_mode", false)
-        autoSaveSwitch.isChecked = prefs.getBoolean("auto_save", false)
 
         LogRepository.inspectorMode = prefs.getBoolean("inspector_mode", false)
 
@@ -87,10 +84,6 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean("inspector_mode", isChecked).apply()
             LogRepository.inspectorMode = isChecked
             LogRepository.add("Инспектор: ${if (isChecked) "ВКЛ" else "ВЫКЛ"}")
-        }
-
-        autoSaveSwitch.setOnCheckedChangeListener { _, isChecked ->
-            prefs.edit().putBoolean("auto_save", isChecked).apply()
         }
 
         clearHistoryButton.setOnClickListener {
@@ -111,7 +104,6 @@ class MainActivity : Activity() {
             moveTaskToBack(true)
         }
 
-        // ✅ Логика кнопки СТОП
         stopSyncButton.setOnClickListener {
             WorkoutSyncAccessibilityService.getInstance()?.stopSync()
             Toast.makeText(this, "Синхронизация остановлена", Toast.LENGTH_SHORT).show()
