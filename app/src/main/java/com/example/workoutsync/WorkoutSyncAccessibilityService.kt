@@ -417,14 +417,24 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         saveSamsungShareImage()
     }
 
-    private fun saveSamsungShareImage() {
+        private fun saveSamsungShareImage() {
         if (!isRunning) return
         val dm = resources.displayMetrics
+        var saveY = 2104f
+        for (r in getAllWindowRoots()) {
+            if (r.packageName?.toString() != "com.sec.android.app.shealth") continue
+            val bar = findNodeById(r, "com.sec.android.app.shealth:id/extended_share_edit_app_bar")
+            if (bar != null) {
+                val rect = Rect()
+                bar.getBoundsInScreen(rect)
+                if (!rect.isEmpty) saveY = rect.centerY().toFloat()
+                break
+            }
+        }
         val saveX = dm.widthPixels * 0.455f
-        val saveY = dm.heightPixels * 0.899f
         LogRepository.add("💾 Нажимаю «Сохранить» (x=${saveX.toInt()}, y=${saveY.toInt()})")
         tapAt(saveX, saveY)
-        handler.postDelayed({ startSimplaEntry() }, 2200L)
+        handler.postDelayed({ startSimplaEntry() }, 3500L)
     }
 
     // ==================== ЭТАП 2: SIMPLA (СОЗДАНИЕ ЗАПИСИ) ====================
