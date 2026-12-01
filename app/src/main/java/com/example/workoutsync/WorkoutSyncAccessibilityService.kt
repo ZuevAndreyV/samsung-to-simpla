@@ -821,7 +821,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         stepPickerFallback(picker, targetValue, label, 0, onComplete)
     }
 
-    private fun stepPickerFallback(
+        private fun stepPickerFallback(
         picker: AccessibilityNodeInfo,
         targetValue: Int,
         label: String,
@@ -848,18 +848,35 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 current = num
             }
         }
-        if (current == targetValue || attempts >= 70) {
+        if (current == targetValue || attempts >= 50) {
             LogRepository.add("✅ $label выставлены: $current")
             onComplete()
             return
         }
-        if (current == null || current < targetValue) {
-            picker.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+
+        val forward = current == null || current < targetValue
+        val action = if (forward) {
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
         } else {
-            picker.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
         }
-        handler.postDelayed({ stepPickerFallback(picker, targetValue, label, attempts + 1, onComplete) }, 150)
+
+        // Ускоренная прокрутка: делаем пачку шагов, пока до цели далеко, и по 1 шагу вблизи цели
+        val diff = if (current != null) abs(targetValue - current) else 1
+        val burstSteps = when {
+            diff > 12 -> 6
+            diff > 5 -> 3
+            else -> 1
+        }
+
+        repeat(burstSteps) {
+            picker.performAction(action)
+        }
+
+        val nextDelay = if (burstSteps > 1) 70L else 110L
+        handler.postDelayed({ stepPickerFallback(picker, targetValue, label, attempts + 1, onComplete) }, nextDelay)
     }
+
 
         // ==================== ЭТАП 2.3: ДИСТАНЦИЯ В SIMPLA ====================
     private fun openSimplaDistanceInput() {
@@ -1002,7 +1019,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return retry({ findExactCardAndOpenMenu(scrollAttempts) })
 
         val distLabels = buildExpectedDistanceLabels(workout.distanceKm)
-        val timeLabels = buildExpectedTimeLabels(workout.startTime)
+        val durLabel = formatDuration(workout.hours, workout.minutes, workout.seconds)
 
         val moreButtons = findAllNodesById(root, "com.simplerun.app:id/btnMore")
             .sortedBy { btn ->
@@ -1014,28 +1031,27 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         for (btn in moreButtons) {
             val joined = collectCardTextAroundButton(btn)
             val hasDistance = distLabels.any { lbl -> joined.contains(lbl, ignoreCase = true) }
-            val hasStartTime = timeLabels.any { tl -> joined.contains(tl) }
+            val hasDuration = joined.contains(durLabel)
 
-            // Ищем исключительно по совокупности двух уникальных параметров: время старта + округленная дистанция
-            if (hasDistance && hasStartTime) {
-                LogRepository.add("🎯 Найдена карточка по времени (${workout.startTime}) и дистанции (${distLabels.first()})")
+            if (hasDistance && hasDuration) {
+                LogRepository.add("🎯 Найдена карточка по дистанции (${distLabels.first()}) и длительности ($durLabel)")
                 clickNodeOrParent(btn)
-                handler.postDelayed({ clickEditInPopupMenu(0) }, 1100)
+                handler.postDelayed({ clickEditInPopupMenu(0) }, 900)
                 return
             }
         }
 
         if (scrollAttempts < 4) {
-            LogRepository.add("🔽 Ищу карточку (${workout.startTime}, ${distLabels.first()}) — прокрутка ${scrollAttempts + 1}/4...")
+            LogRepository.add("🔽 Ищу карточку (${distLabels.first()}, $durLabel) — прокрутка ${scrollAttempts + 1}/4...")
             val scrollable = findVerticalScrollableNode(root)
             if (scrollable != null) {
                 scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             } else {
                 swipeVertical(0.5f, 0.78f, 0.35f)
             }
-            handler.postDelayed({ findExactCardAndOpenMenu(scrollAttempts + 1) }, 1200)
+            handler.postDelayed({ findExactCardAndOpenMenu(scrollAttempts + 1) }, 1100)
         } else {
-            LogRepository.add("❌ Не найдена карточка с временем ${workout.startTime} и дистанцией ${distLabels.first()}")
+            LogRepository.add("❌ Не найдена карточка с дистанцией ${distLabels.first()} и длительностью $durLabel")
             isRunning = false
         }
     }
