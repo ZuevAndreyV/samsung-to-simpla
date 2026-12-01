@@ -367,7 +367,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ==================== ЭТАП 1.2: ЭКСПОРТ КАРТЫ SAMSUNG HEALTH (РАБОЧИЙ АЛГОРИТМ ВЕТКИ) ====================
+    // ==================== ЭТАП 1.2: ЭКСПОРТ КАРТЫ SAMSUNG HEALTH ====================
     private fun waitForExportScreenAndSelectMapTab(attempt: Int) {
         if (!isRunning) return
         val roots = getAllWindowRoots()
@@ -375,12 +375,43 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         var hasExportControls = false
 
         for (r in roots) {
+            // 1. Сначала ищем по тексту (на случай, если он вдруг есть)
             val tab = findNodeByText(r, "Карта/график", exact = false)
+                ?: findNodeByText(r, "Карта", exact = false)
+                ?: findNodeByText(r, "График", exact = false)
+            
             if (tab != null) {
                 mapTabNode = tab
                 hasExportControls = true
                 break
             }
+
+            // 2. Если текста нет, ищем элемент по точным координатам из вашего лога
+            if (mapTabNode == null) {
+                val allNodes = mutableListOf<AccessibilityNodeInfo>()
+                collectAllNodes(r, allNodes)
+                val dm = resources.displayMetrics
+                
+                mapTabNode = allNodes.firstOrNull { node ->
+                    val rect = Rect()
+                    node.getBoundsInScreen(rect)
+                    // Проверяем, что элемент находится в правой половине и по вертикали в середине 
+                    // (как в вашем логе: 542-1078 по X, 1319-1477 по Y)
+                    val isRightMiddle = rect.left >= dm.widthPixels * 0.45f && 
+                                        rect.right >= dm.widthPixels * 0.95f &&
+                                        rect.top > dm.heightPixels * 0.50f && 
+                                        rect.bottom < dm.heightPixels * 0.70f
+                    
+                    val isLayout = node.className?.toString()?.contains("Layout", ignoreCase = true) == true
+                    isRightMiddle && isLayout
+                }
+                
+                if (mapTabNode != null) {
+                    hasExportControls = true
+                }
+            }
+
+            // 3. Проверяем, что мы вообще на экране экспорта
             if (findNodeByText(r, "Отмена", exact = true) != null ||
                 findNodeByText(r, "Сохранить", exact = false) != null ||
                 findNodeById(r, "com.sec.android.app.shealth:id/extended_share_tab") != null
@@ -388,22 +419,22 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 hasExportControls = true
             }
         }
+
         if (mapTabNode != null) {
             val rect = Rect()
             mapTabNode.getBoundsInScreen(rect)
-            if (!rect.isEmpty && rect.width() > 20 && rect.height() > 20) {
-                LogRepository.add("🗺️ Экран экспорта прогружен. Нажимаю «Карта/график» (x=${rect.centerX()}, y=${rect.centerY()})")
-                clickNodeOrParent(mapTabNode)
-                waitForMapPreviewLoaded(0)
-                return
-            }
+            LogRepository.add("🗺️ Найдена вкладка карты (по координатам зоны). Нажимаю (x=${rect.centerX()}, y=${rect.centerY()})")
+            clickNodeOrParent(mapTabNode)
+            waitForMapPreviewLoaded(0)
+            return
         }
 
+        // 4. Если вообще ничего не нашли, бьём точно в центр той области, которую вы указали
         if (hasExportControls && attempt >= 2) {
             val dm = resources.displayMetrics
-            val tapX = dm.widthPixels * 0.677f
-            val tapY = dm.heightPixels * 0.567f
-            LogRepository.add("🗺️ Нажимаю «Карта/график» по координатам вкладки (x=${tapX.toInt()}, y=${tapY.toInt()})")
+            val tapX = dm.widthPixels * 0.75f  // Середина правой половины (810 на экране 1080)
+            val tapY = dm.heightPixels * 0.60f // Середина по высоте (1404 на экране 2340)
+            LogRepository.add("🗺️ Элемент не найден. Пробую нажать по точным координатам из лога (x=${tapX.toInt()}, y=${tapY.toInt()})")
             tapAt(tapX, tapY)
             waitForMapPreviewLoaded(0)
             return
@@ -412,7 +443,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (attempt < 18) {
             handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 700L)
         } else {
-            LogRepository.add("❌ Экран экспорта изображения так и не загрузился")
+            LogRepository.add("❌ Экран экспорта изображения так и не загрузился или вкладки не найдены")
             isRunning = false
         }
     }
@@ -420,20 +451,16 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun waitForMapPreviewLoaded(attempt: Int) {
         if (!isRunning) return
         val roots = getAllWindowRoots()
-        var tabSelected = false
         var previewReady = false
         var saveEnabled = false
 
         for (r in roots) {
-            val tab = findNodeByText(r, "Карта/график", exact = false)
-            if (tab != null && (tab.isSelected || tab.parent?.isSelected == true)) {
-                tabSelected = true
-            }
             val saveBtn = findNodeByText(r, "Сохранить", exact = false)
                 ?: findNodeByDesc(r, "Сохранить")
             if (saveBtn != null && saveBtn.isEnabled) {
                 saveEnabled = true
             }
+
             val allNodes = mutableListOf<AccessibilityNodeInfo>()
             collectAllNodes(r, allNodes)
             val hasLargePreview = allNodes.any { n ->
@@ -449,22 +476,19 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             }
         }
 
-        if ((tabSelected && previewReady) || (previewReady && saveEnabled && attempt >= 1)) {
-            LogRepository.add("✅ Превью карты прогружено (вкладка: $tabSelected, превью: $previewReady, сохранение: $saveEnabled)")
+        // Убрали строгую проверку tabSelected, так как у вкладки нет текста. 
+        // Ориентируемся на наличие большого превью и доступность кнопки "Сохранить".
+        if (previewReady && (saveEnabled || attempt >= 2)) {
+            LogRepository.add("✅ Превью карты прогружено (превью: $previewReady, сохранение: $saveEnabled)")
             handler.postDelayed({ saveSamsungShareImage() }, 900L)
             return
         }
 
         if (attempt < 6) {
-            if (attempt == 2 && !tabSelected) {
-                LogRepository.add("🔄 Вкладка не выбрана, пробую нажать снова...")
-                for (r in roots) {
-                    val tab = findNodeByText(r, "Карта/график", exact = false)
-                    if (tab != null) {
-                        clickNodeOrParent(tab)
-                        break
-                    }
-                }
+            if (attempt == 2) {
+                LogRepository.add("🔄 Пробую нажать по координатам еще раз, чтобы активировать вкладку...")
+                val dm = resources.displayMetrics
+                tapAt(dm.widthPixels * 0.75f, dm.heightPixels * 0.60f)
             }
             handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 700L)
         } else {
