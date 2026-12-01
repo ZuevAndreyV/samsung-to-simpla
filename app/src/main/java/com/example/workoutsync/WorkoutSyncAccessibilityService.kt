@@ -103,7 +103,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         LogRepository.add("🛑 Перенос остановлен пользователем")
     }
-   
+
     private fun runNextCycle() {
         if (!isRunning) return
         currentWorkout = null
@@ -196,7 +196,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         check(0)
     }
 
-    // ==================== ЭТАП 1: SAMSUNG HEALTH ====================
     private fun openSamsungActivityTab(attempt: Int) {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openSamsungActivityTab(attempt) })
@@ -364,99 +363,52 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     }
 
     private fun waitForExportScreenAndSelectMapTab(attempt: Int) {
-    if (!isRunning) return
-    val roots = getAllWindowRoots()
-    var mapTabNode: AccessibilityNodeInfo? = null
-    var hasExportControls = false
-    
-    // 🔍 ДЕТАЛЬНАЯ ДИАГНОСТИКА: логируем, что видим на каждой попытке
-    if (attempt % 3 == 0) {
-        LogRepository.add("🔍 [попытка ${attempt + 1}] Сканирую экран экспорта...")
-        LogRepository.add("📱 Активных окон: ${roots.size}")
-        roots.forEachIndexed { index, r ->
-            val pkg = r.packageName?.toString() ?: "unknown"
-            LogRepository.add("  ├─ Окно $index: $pkg")
+        if (!isRunning) return
+        val roots = getAllWindowRoots()
+        var mapTabNode: AccessibilityNodeInfo? = null
+        var hasExportControls = false
+        for (r in roots) {
+            val tab = findNodeByText(r, "Карта/график", exact = false)
+                ?: findNodeByText(r, "Карта", exact = false)
+            if (tab != null) {
+                mapTabNode = tab
+                hasExportControls = true
+                break
+            }
+            if (findNodeByText(r, "Отмена", exact = true) != null ||
+                findNodeByText(r, "Сохранить", exact = false) != null
+            ) {
+                hasExportControls = true
+            }
         }
-    }
-    
-    for (r in roots) {
-        val pkg = r.packageName?.toString() ?: ""
-        
-        // Ищем вкладку "Карта/график" или "Карта"
-        val tab = findNodeByText(r, "Карта/график", exact = false)
-            ?: findNodeByText(r, "Карта", exact = false)
-        if (tab != null) {
-            mapTabNode = tab
-            hasExportControls = true
+        if (mapTabNode != null) {
             val rect = Rect()
-            tab.getBoundsInScreen(rect)
-            LogRepository.add("✅ [попытка ${attempt + 1}] Нашёл вкладку «Карта/график» в $pkg (x=${rect.centerX()}, y=${rect.centerY()})")
-            break
-        }
-        
-        // Проверяем наличие других элементов экспорта
-        val cancelBtn = findNodeByText(r, "Отмена", exact = true)
-        val saveBtn = findNodeByText(r, "Сохранить", exact = false)
-        
-        if (cancelBtn != null || saveBtn != null) {
-            hasExportControls = true
-            if (attempt % 3 == 0) {
-                val cancelText = if (cancelBtn != null) "✅ Отмена" else "❌ Отмена"
-                val saveText = if (saveBtn != null) "✅ Сохранить" else "❌ Сохранить"
-                LogRepository.add("  ├─ $pkg: $cancelText, $saveText")
+            mapTabNode.getBoundsInScreen(rect)
+            if (!rect.isEmpty && rect.width() > 20 && rect.height() > 20) {
+                LogRepository.add("🗺️ Экран экспорта прогружен. Нажимаю «Карта/график» (x=${rect.centerX()}, y=${rect.centerY()})")
+                clickNodeOrParent(mapTabNode)
+                waitForMapPreviewLoaded(0)
+                return
             }
         }
-        
-        // 🔍 Логируем все TextView на экране (для отладки)
-        if (attempt == 0 || attempt == 6 || attempt == 12) {
-            val allTexts = mutableListOf<String>()
-            val allNodes = mutableListOf<AccessibilityNodeInfo>()
-            collectAllNodes(r, allNodes)
-            for (node in allNodes) {
-                val text = node.text?.toString()?.trim() ?: continue
-                if (text.isNotEmpty() && text.length < 50) {
-                    allTexts.add(text)
-                }
+        if (attempt < 22) {
+            if (attempt == 5 || attempt == 12) {
+                LogRepository.add("⏳ Экран экспорта еще прогружается (попытка ${attempt + 1}/22)...")
             }
-            if (allTexts.isNotEmpty()) {
-                LogRepository.add("📝 [попытка ${attempt + 1}] Тексты на экране $pkg: ${allTexts.take(10).joinToString(", ")}")
-            }
-        }
-    }
-    
-    // Если нашли вкладку - нажимаем
-    if (mapTabNode != null) {
-        val rect = Rect()
-        mapTabNode.getBoundsInScreen(rect)
-        if (!rect.isEmpty && rect.width() > 20 && rect.height() > 20) {
-            LogRepository.add("🗺️ Экран экспорта прогружен. Нажимаю «Карта/график» (x=${rect.centerX()}, y=${rect.centerY()})")
-            clickNodeOrParent(mapTabNode)
-            tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
-            waitForMapPreviewLoaded(0)
+            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 650L)
             return
         }
-    }
-    
-    // Ждём дальше
-    if (attempt < 22) {
-        if (attempt == 5 || attempt == 12 || attempt == 18) {
-            LogRepository.add("⏳ Экран экспорта еще прогружается (попытка ${attempt + 1}/22)...")
+        if (hasExportControls) {
+            val dm = resources.displayMetrics
+            LogRepository.add("⚠️ Вкладка текстом не найдена, нажимаю область «Карта/график»")
+            tapAt(dm.widthPixels * 0.65f, dm.heightPixels * 0.14f)
+            waitForMapPreviewLoaded(0)
+        } else {
+            LogRepository.add("❌ Экран экспорта изображения так и не загрузился")
+            isRunning = false
         }
-        handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 650L)
-        return
     }
-    
-    // Таймаут - пробуем резервный вариант
-    if (hasExportControls) {
-        val dm = resources.displayMetrics
-        LogRepository.add("⚠️ Вкладка текстом не найдена, нажимаю область «Карта/график» по координатам")
-        tapAt(dm.widthPixels * 0.65f, dm.heightPixels * 0.14f)
-        waitForMapPreviewLoaded(0)
-    } else {
-        LogRepository.add("❌ Экран экспорта изображения так и не загрузился (нет элементов управления)")
-        isRunning = false
-    }
-}
+
     private fun waitForMapPreviewLoaded(attempt: Int) {
         if (!isRunning) return
         val roots = getAllWindowRoots()
@@ -488,25 +440,24 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 previewReady = true
             }
         }
-        if ((tabSelected && previewReady) || (previewReady && saveEnabled && attempt >= 1)) {
+        if ((tabSelected && previewReady) || (previewReady && saveEnabled && attempt >= 2)) {
             LogRepository.add("✅ Превью карты прогружено, сохраняю изображение...")
-            handler.postDelayed({ saveSamsungShareImage() }, 800L)
+            handler.postDelayed({ saveSamsungShareImage() }, 1400L)
             return
         }
-        if (attempt < 8) {
-            if (attempt == 2 && !tabSelected) {
+        if (attempt < 12) {
+            if (attempt == 3 && !tabSelected) {
                 for (r in roots) {
                     val tab = findNodeByText(r, "Карта/график", exact = false)
                     if (tab != null) {
                         val rect = Rect()
                         tab.getBoundsInScreen(rect)
                         clickNodeOrParent(tab)
-                        if (!rect.isEmpty) tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
                         break
                     }
                 }
             }
-            handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 400L)
+            handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 650L)
         } else {
             LogRepository.add("⚠️ Завершаю ожидание карты, перехожу к сохранению")
             saveSamsungShareImage()
@@ -545,7 +496,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         handler.postDelayed({ startSimplaEntry() }, 2400L)
     }
 
-    // ==================== ЭТАП 2: SIMPLA (СОЗДАНИЕ ЗАПИСИ) ====================
     private fun startSimplaEntry() {
         if (!isRunning) return
         LogRepository.add("📲 Запускаю Simpla...")
@@ -702,7 +652,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ==================== ЭТАП 2.1: ВРЕМЯ СТАРТА (КЛАВИАТУРА) ====================
     private fun openSimplaTimePicker() {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openSimplaTimePicker() })
@@ -819,7 +768,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         return false
     }
 
-    // ==================== ЭТАП 2.2: ДЛИТЕЛЬНОСТЬ (БАРАБАНЫ) ====================
     private fun openSimplaDurationPicker() {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openSimplaDurationPicker() })
@@ -999,7 +947,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ==================== ЭТАП 3: ПРИКРЕПЛЕНИЕ СКРИНШОТА КАРТЫ ====================
     private fun selectWorkoutDayInSimplaFeed() {
         if (!isRunning) return
         val workout = currentWorkout ?: return
@@ -1148,7 +1095,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             if (galleryBtn != null) {
                 clickNodeOrParent(galleryBtn)
                 LogRepository.add("📁 Выбрана «Галерея»")
-                handler.postDelayed({ selectFirstGalleryImage(0) }, 1800)
+                handler.postDelayed({ selectFirstGalleryImage(0) }, 1500)
                 return
             }
         }
@@ -1191,10 +1138,11 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (candidateNode != null) {
             val rect = Rect()
             candidateNode.getBoundsInScreen(rect)
-            // 🔧 FIX: Используем обычный клик вместо long press
+            // ✅ ИСПРАВЛЕНИЕ: Обычный короткий клик вместо long-press
             tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
-            LogRepository.add("🖼️ Клик по первой карте в галерее (x=${rect.centerX()}, y=${rect.centerY()})")
-            handler.postDelayed({ confirmGallerySelection(0) }, 1200)
+            LogRepository.add("🖼️ Клик по первой фотографии в галерее (x=${rect.centerX()}, y=${rect.centerY()})")
+            // ✅ ИСПРАВЛЕНИЕ: Пауза 1.5 сек для анимации (уменьшение фото + появление галочки)
+            handler.postDelayed({ confirmGallerySelection(0) }, 1500)
             return
         }
         if (attempt < 4) {
@@ -1205,19 +1153,20 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val tapY = dm.heightPixels * 0.44f
         LogRepository.add("🖼️ Резервный клик по плитке галереи (x=${tapX.toInt()}, y=${tapY.toInt()})")
         tapAt(tapX, tapY)
-        handler.postDelayed({ confirmGallerySelection(0) }, 1200)
+        handler.postDelayed({ confirmGallerySelection(0) }, 1500)
     }
 
     private fun confirmGallerySelection(attempt: Int) {
         if (!isRunning) return
-        val allRoots = getAllWindowRoots()
         val confirmWords = listOf("ГОТОВО", "Готово", "Добавить", "Выбрать", "DONE", "Done")
-        for (r in allRoots) {
+        for (r in getAllWindowRoots()) {
+            // ✅ КРИТИЧЕСКОЕ ИСПРАВЛЕНИЕ: Игнорируем окно WorkoutSync
+            if (r.packageName?.toString()?.contains("com.example.workoutsync") == true) continue
             for (word in confirmWords) {
                 val nodes = findAllNodesByText(r, word, exact = false)
                 for (n in nodes) {
                     val txt = n.text?.toString() ?: ""
-                    if (txt.contains("Добавление фото", ignoreCase = true)) continue
+                    if (txt.length > 20) continue // Игнорируем длинный текст (это лог)
                     if (!n.isEnabled) {
                         LogRepository.add("⏳ Кнопка «$txt» пока неактивна, ждём...")
                         continue
@@ -1230,10 +1179,10 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             }
         }
         if (attempt < 8) {
-            handler.postDelayed({ confirmGallerySelection(attempt + 1) }, 800)
+            handler.postDelayed({ confirmGallerySelection(attempt + 1) }, 1000)
         } else {
-            LogRepository.add("ℹ️ Кнопка «Готово» не найдена за 8 попыток, перехожу к сохранению")
-            handler.postDelayed({ saveSimplaFinalWithPhoto(0) }, 1800)
+            LogRepository.add("ℹ️ Кнопка «Готово» не найдена за 8 попыток, пробую вернуться")
+            handler.postDelayed({ saveSimplaFinalWithPhoto(0) }, 2200)
         }
     }
 
@@ -1261,7 +1210,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ==================== ПАРСИНГ И ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ====================
     private fun parseSamsungWorkoutDescription(desc: String): WorkoutData? {
         val distRegex = Regex("""(\d+[.,]\d+)\s*км""", RegexOption.IGNORE_CASE)
         val distMatch = distRegex.find(desc) ?: return null
@@ -1474,10 +1422,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
             .build()
         dispatchGesture(gesture, null, null)
-    }
-
-    private fun longPressAt(x: Float, y: Float) {
-        tapAt(x, y, 600)
     }
 
     private fun swipeVertical(xRatio: Float, startYRatio: Float, endYRatio: Float) {
