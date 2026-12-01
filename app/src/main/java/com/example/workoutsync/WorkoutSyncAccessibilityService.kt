@@ -415,7 +415,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
         if (attempt < 20) {
             handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 400L)
-        } else {
+          } else {
+            dumpCurrentScreenToLog("Не нажалась Карта/график")
             LogRepository.add("❌ Экран экспорта изображения так и не загрузился")
             isRunning = false
         }
@@ -1443,6 +1444,30 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         return all.filter { it.className?.toString() == className }
     }
 
+    private fun dumpCurrentScreenToLog(reason: String) {
+        val roots = getAllWindowRoots()
+        val sb = StringBuilder("=== ДАМП ЭКРАНА ($reason) | окон: ${roots.size} ===\n")
+        for ((wIdx, r) in roots.withIndex()) {
+            sb.append("--- Окно #$wIdx pkg=${r.packageName} ---\n")
+            val nodes = mutableListOf<AccessibilityNodeInfo>()
+            collectAllNodes(r, nodes)
+            for (n in nodes) {
+                val rect = Rect()
+                n.getBoundsInScreen(rect)
+                if (rect.isEmpty) continue
+                val txt = n.text?.toString()?.replace("\n", " ") ?: ""
+                val desc = n.contentDescription?.toString()?.replace("\n", " ") ?: ""
+                val id = n.viewIdResourceName?.substringAfterLast("/") ?: ""
+                val cls = n.className?.toString()?.substringAfterLast(".") ?: ""
+                if (txt.isNotEmpty() || desc.isNotEmpty() || id.isNotEmpty() || n.isClickable) {
+                    sb.append("[$cls] id=$id click=${n.isClickable} sel=${n.isSelected} bounds=$rect txt='$txt' desc='$desc'\n")
+                }
+            }
+        }
+        LogRepository.add(sb.toString())
+    }
+
+    
     private fun collectAllNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
         if (node == null) return
         out.add(node)
