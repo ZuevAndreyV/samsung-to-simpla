@@ -686,6 +686,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
+        // ==================== УПРАВЛЕНИЕ БАРАБАНАМИ ВРЕМЕНИ И ДЛИТЕЛЬНОСТИ ====================
+
     private fun openSimplaTimePicker() {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openSimplaTimePicker() })
@@ -694,7 +696,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (timeRow != null) {
             clickNodeOrParent(timeRow)
             LogRepository.add("⏰ Открыт выбор времени старта")
-            handler.postDelayed({ fillSimplaStartTime() }, 1200)
+            handler.postDelayed({ fillSimplaStartTime() }, 1000)
         } else {
             LogRepository.add("❌ Не найдено поле времени старта")
             isRunning = false
@@ -704,157 +706,44 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun fillSimplaStartTime() {
         if (!isRunning) return
         val workout = currentWorkout ?: return
-        val root = rootInActiveWindow ?: return retry({ fillSimplaStartTime() })
-        val toggleBtn = findNodeById(root, "android:id/toggle_mode")
-        if (toggleBtn != null) {
-            clickNodeOrParent(toggleBtn)
-            // 🔧 FIX: увеличил паузу, чтобы Spinner-режим прогрузился
-            handler.postDelayed({ enterStartTimeInInputs(workout.startTime, 1) }, 1500)
-        } else {
-            enterStartTimeInInputs(workout.startTime, 1)
+        val parts = workout.startTime.split(":")
+        val hh = parts.getOrNull(0)?.toIntOrNull() ?: 12
+        val mm = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        val ss = 0 // Если в Simpla есть секунды, ставим 00
+
+        LogRepository.add("⏰ Устанавливаю время старта: $hh:$mm:$ss")
+        setTimePickerValue(hh, mm, ss) {
+            openSimplaDurationPicker()
         }
     }
 
-    // 🔧 FIX: переписал ввод времени — пошагово, с проверкой, что диалог закрылся
-    private fun enterStartTimeInInputs(startTime: String, attempt: Int) {
-        if (!isRunning) return
-        val root = rootInActiveWindow ?: return retry({ enterStartTimeInInputs(startTime, attempt) })
-        val parts = startTime.split(":")
-        val hh = parts.getOrNull(0) ?: "12"
-        val mm = parts.getOrNull(1) ?: "00"
-
-        val edits = findAllNodesByClass(root, "android.widget.EditText")
-        if (edits.size < 2) {
-            LogRepository.add("⚠️ Поля ввода времени не найдены (${edits.size}), перехожу к длительности")
-            val okBtn = findNodeByText(root, "OK", exact = true) ?: findNodeByText(root, "ОК", exact = true)
-            if (okBtn != null) clickNodeOrParent(okBtn)
-            handler.postDelayed({ openSimplaDurationPicker() }, 1000)
-            return
+    private fun setTimePickerValue(h: Int, m: Int, s: Int, onComplete: () -> Unit) {
+        val root = rootInActiveWindow ?: return retry { setTimePickerValue(h, m, s, onComplete) }
+        val pickers = findAllNodesByClass(root, "android.widget.NumberPicker").sortedBy {
+            val r = Rect(); it.getBoundsInScreen(r); r.left
         }
+        
+        if (pickers.size >= 2) {
+            LogRepository.add("🎯 Найдено барабанов: ${pickers.size}")
+            val hPicker = pickers[0]
+            val mPicker = pickers[1]
+            val sPicker = if (pickers.size >= 3) pickers[2] else null
 
-        val hourEdit = edits[0]
-        val minuteEdit = edits[1]
-
-        // Шаг 1: клик по часам (фокус)
-        hourEdit.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        hourEdit.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-
-        handler.postDelayed({
-            // Шаг 2: ввод часов (несколькими способами)
-            val okH = setTextOnNode(hourEdit, hh)
-            LogRepository.add("⌨️ Ввод часов: $hh (${if (okH) "OK" else "не удалось"})")
-
-            handler.postDelayed({
-                // Шаг 3: клик по минутам
-                minuteEdit.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                minuteEdit.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-
-                handler.postDelayed({
-                    // Шаг 4: ввод минут
-                    val okM = setTextOnNode(minuteEdit, mm)
-                    LogRepository.add("⌨️ Ввод минут: $mm (${if (okM) "OK" else "не удалось"})")
-
-                    handler.postDelayed({
-                        // Шаг 5: обратный клик по часам — обновляет внутреннее состояние TimePicker
-                        hourEdit.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-
-                        handler.postDelayed({
-                            val curH = hourEdit.text?.toString() ?: "?"
-                            val curM = minuteEdit.text?.toString() ?: "?"
-                            LogRepository.add("🔎 В полях: $curH:$curM (цель $hh:$mm)")
-
-                            // Шаг 6: нажимаем OK
-                            val freshRoot = rootInActiveWindow
-                            val okBtn = freshRoot?.let {
-                                findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true)
-                            }
-                            if (okBtn != null) {
-                                clickNodeOrParent(okBtn)
-                                LogRepository.add("✅ Нажали OK в TimePicker")
-                            } else {
-                                LogRepository.add("⚠️ Кнопка OK не найдена, нажимаем BACK")
-                                performGlobalAction(GLOBAL_ACTION_BACK)
-                            }
-
-                            // Шаг 7: проверяем, что диалог закрылся
-                            handler.postDelayed({ verifyTimeApplied(hh, mm, attempt) }, 1500)
-                        }, 500)
-                    }, 400)
-                }, 400)
-            }, 400)
-        }, 400)
-    }
-
-    // 🔧 FIX: проверка, что TimePicker закрылся и время применилось
-    private fun verifyTimeApplied(expectedHh: String, expectedMm: String, attempt: Int) {
-        if (!isRunning) return
-        val root = rootInActiveWindow
-        if (root == null) {
-            handler.postDelayed({ openSimplaDurationPicker() }, 500)
-            return
-        }
-
-        // Ищем признаки, что TimePicker ещё открыт
-        val stillOpen = findAllNodesByClass(root, "android.widget.EditText").any {
-            val id = it.viewIdResourceName ?: ""
-            id.contains("input_hour") || id.contains("input_minute")
-        }
-
-        if (stillOpen) {
-            if (attempt < 3) {
-                LogRepository.add("🔄 TimePicker не закрылся, повторяю ввод (попытка ${attempt + 1}/3)")
-                enterStartTimeInInputs("$expectedHh:$expectedMm", attempt + 1)
-            } else {
-                LogRepository.add("❌ Не удалось применить время после 3 попыток. Пропускаю.")
-                performGlobalAction(GLOBAL_ACTION_BACK)
-                handler.postDelayed({ openSimplaDurationPicker() }, 1000)
+            setSinglePickerValue(hPicker, h, "Часы") {
+                setSinglePickerValue(mPicker, m, "Минуты") {
+                    if (sPicker != null) {
+                        setSinglePickerValue(sPicker, s, "Секунды") {
+                            clickOkInPicker(onComplete)
+                        }
+                    } else {
+                        clickOkInPicker(onComplete)
+                    }
+                }
             }
-            return
-        }
-
-        // Диалог закрыт — проверяем, отображается ли время на форме
-        val hasTime = findAllNodesByText(root, "$expectedHh:$expectedMm", exact = true).isNotEmpty() ||
-            findAllNodesByText(root, "$expectedHh:$expectedMm", exact = false).isNotEmpty()
-        if (hasTime) {
-            LogRepository.add("✅ Время $expectedHh:$expectedMm успешно сохранено")
         } else {
-            LogRepository.add("⚠️ Диалог закрыт, но время $expectedHh:$expectedMm на форме не найдено. Возможно, Simpla использует 12-часовой формат.")
+            LogRepository.add("❌ Барабаны времени не найдены")
+            isRunning = false
         }
-        handler.postDelayed({ openSimplaDurationPicker() }, 700)
-    }
-
-    // 🔧 FIX: многоспособная установка текста (пробует 3 варианта)
-    private fun setTextOnNode(node: AccessibilityNodeInfo, text: String): Boolean {
-        // Способ 1: очистить → ввести
-        try {
-            val clearArgs = Bundle()
-            clearArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
-            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs)
-
-            val args = Bundle()
-            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-            if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
-        } catch (_: Exception) {}
-
-        // Способ 2: фокус → ввести
-        try {
-            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            val args = Bundle()
-            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-            if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
-        } catch (_: Exception) {}
-
-        // Способ 3: через родителя
-        try {
-            val parent = node.parent
-            if (parent != null) {
-                val args = Bundle()
-                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-                if (parent.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
-            }
-        } catch (_: Exception) {}
-
-        return false
     }
 
     private fun openSimplaDurationPicker() {
@@ -865,7 +754,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (durRow != null) {
             clickNodeOrParent(durRow)
             LogRepository.add("⏱️ Открыт выбор длительности")
-            handler.postDelayed({ enterDurationDirectly() }, 1200)
+            handler.postDelayed({ enterDurationDirectly() }, 1000)
         } else {
             LogRepository.add("❌ Не найдено поле длительности")
             isRunning = false
@@ -875,28 +764,31 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun enterDurationDirectly() {
         if (!isRunning) return
         val workout = currentWorkout ?: return
-        val root = rootInActiveWindow ?: return retry({ enterDurationDirectly() })
+        val root = rootInActiveWindow ?: return retry { enterDurationDirectly() }
 
-        val pickers = findAllNodesByClass(root, "android.widget.NumberPicker")
-            .sortedBy { node ->
-                val r = Rect()
-                node.getBoundsInScreen(r)
-                r.left
-            }
+        val pickers = findAllNodesByClass(root, "android.widget.NumberPicker").sortedBy {
+            val r = Rect(); it.getBoundsInScreen(r); r.left
+        }
 
         if (pickers.size >= 3) {
-            LogRepository.add("⌨️ Ввожу длительность напрямую: ${workout.hours}ч ${workout.minutes}м ${workout.seconds}с")
-            setSingleDurationField(pickers[0], workout.hours, "Часы") {
-                setSingleDurationField(pickers[1], workout.minutes, "Минуты") {
-                    setSingleDurationField(pickers[2], workout.seconds, "Секунды") {
-                        handler.postDelayed({
-                            val okBtn = rootInActiveWindow?.let {
-                                findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true)
-                            }
-                            if (okBtn != null) clickNodeOrParent(okBtn)
-                            LogRepository.add("✅ Длительность сохранена: ${formatDuration(workout.hours, workout.minutes, workout.seconds)}")
-                            handler.postDelayed({ openSimplaDistanceInput() }, 1000)
-                        }, 600)
+            LogRepository.add("⌨️ Настраиваю длительность: ${workout.hours}ч ${workout.minutes}м ${workout.seconds}с")
+            setSinglePickerValue(pickers[0], workout.hours, "Часы") {
+                setSinglePickerValue(pickers[1], workout.minutes, "Минуты") {
+                    setSinglePickerValue(pickers[2], workout.seconds, "Секунды") {
+                        clickOkInPicker {
+                            LogRepository.add("✅ Длительность сохранена")
+                            handler.postDelayed({ openSimplaDistanceInput() }, 500)
+                        }
+                    }
+                }
+            }
+        } else if (pickers.size == 2) {
+            LogRepository.add("⌨️ Настраиваю длительность (2 барабана): ${workout.hours}ч ${workout.minutes}м")
+            setSinglePickerValue(pickers[0], workout.hours, "Часы") {
+                setSinglePickerValue(pickers[1], workout.minutes, "Минуты") {
+                    clickOkInPicker {
+                        LogRepository.add("✅ Длительность сохранена")
+                        handler.postDelayed({ openSimplaDistanceInput() }, 500)
                     }
                 }
             }
@@ -906,71 +798,92 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun setSingleDurationField(
-        picker: AccessibilityNodeInfo,
-        targetValue: Int,
-        label: String,
-        onComplete: () -> Unit
-    ) {
+    // Универсальная установка значения в один барабан
+    private fun setSinglePickerValue(picker: AccessibilityNodeInfo, targetValue: Int, label: String, onComplete: () -> Unit) {
         if (!isRunning) return
-        val formatted = String.format(Locale.US, "%02d", targetValue)
-        val editNode = findNodeByClass(picker, "android.widget.EditText")
-
-        if (editNode != null) {
-            editNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        picker.refresh()
+        
+        val edit = getPickerEditText(picker)
+        if (edit != null) {
+            val targetStr = String.format(Locale.US, "%02d", targetValue)
+            edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val args = Bundle()
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, targetStr)
+            edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            edit.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS) // Заставляет барабан применить значение
+            
             handler.postDelayed({
-                setNodeTextAndCommit(editNode, formatted)
-                LogRepository.add("⌨️ $label введены и зафиксированы: $formatted")
-                handler.postDelayed({ onComplete() }, 350)
-            }, 250)
+                val currentVal = edit.text?.toString()?.toIntOrNull()
+                if (currentVal == targetValue) {
+                    LogRepository.add("✅ $label: $targetValue (ввод текстом)")
+                    onComplete()
+                } else {
+                    LogRepository.add("⚠️ $label: текст не применился ($currentVal), начинаю прокрутку...")
+                    scrollPickerToValue(picker, targetValue, label, onComplete, 0)
+                }
+            }, 200)
         } else {
-            LogRepository.add("⚠️ Поле ввода для '$label' не найдено, пробую шаг прокрутки")
-            stepPickerFallback(picker, targetValue, label, 0, onComplete)
+            LogRepository.add("⚠️ $label: нет поля ввода, начинаю прокрутку...")
+            scrollPickerToValue(picker, targetValue, label, onComplete, 0)
         }
     }
 
-    private fun stepPickerFallback(
-        picker: AccessibilityNodeInfo,
-        targetValue: Int,
-        label: String,
-        attempts: Int,
-        onComplete: () -> Unit
-    ) {
-        if (!isRunning) return
-        picker.refresh()
-        val pickerRect = Rect()
-        picker.getBoundsInScreen(pickerRect)
-        val pickerCenterY = pickerRect.centerY()
-
-        val nodes = mutableListOf<AccessibilityNodeInfo>()
-        collectAllNodes(picker, nodes)
-        var current: Int? = null
-        var bestDistY = Int.MAX_VALUE
-        for (node in nodes) {
-            val num = node.text?.toString()?.trim()?.toIntOrNull() ?: continue
-            val r = Rect()
-            node.getBoundsInScreen(r)
-            if (r.isEmpty) continue
-            val distY = abs(r.centerY() - pickerCenterY)
-            if (distY < bestDistY) {
-                bestDistY = distY
-                current = num
+    // Рекурсивный поиск EditText внутри NumberPicker
+    private fun getPickerEditText(picker: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (picker.className == "android.widget.EditText") return picker
+        for (i in 0 until picker.childCount) {
+            val child = picker.getChild(i)
+            if (child != null) {
+                val edit = getPickerEditText(child)
+                if (edit != null) return edit
             }
         }
+        return null
+    }
 
-        if (current == targetValue || attempts >= 70) {
-            LogRepository.add("✅ $label выставлены: $current")
+    // Прокрутка барабана до нужного значения
+    private fun scrollPickerToValue(picker: AccessibilityNodeInfo, targetValue: Int, label: String, onComplete: () -> Unit, attempt: Int) {
+        if (!isRunning) return
+        if (attempt > 100) {
+            LogRepository.add("❌ $label: превышено время прокрутки")
             onComplete()
             return
         }
 
-        if (current == null || current < targetValue) {
+        picker.refresh()
+        val edit = getPickerEditText(picker)
+        val currentVal = edit?.text?.toString()?.toIntOrNull() ?: 0
+
+        if (currentVal == targetValue) {
+            LogRepository.add("✅ $label: $targetValue (прокрутка)")
+            onComplete()
+            return
+        }
+
+        // Крутим вверх или вниз
+        if (currentVal < targetValue) {
             picker.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
         } else {
             picker.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
         }
-        handler.postDelayed({ stepPickerFallback(picker, targetValue, label, attempts + 1, onComplete) }, 260)
+
+        // Пауза 40мс между прокрутками (очень быстро, но успевает прогрузиться)
+        handler.postDelayed({ scrollPickerToValue(picker, targetValue, label, onComplete, attempt + 1) }, 40)
+    }
+
+    private fun clickOkInPicker(onComplete: () -> Unit) {
+        val root = rootInActiveWindow ?: return retry { clickOkInPicker(onComplete) }
+        val okBtn = findNodeByText(root, "OK", exact = true) ?: findNodeByText(root, "ОК", exact = true)
+            ?: findNodeById(root, "android:id/button1")
+        if (okBtn != null) {
+            clickNodeOrParent(okBtn)
+            LogRepository.add("✅ Нажали OK")
+            handler.postDelayed({ onComplete() }, 1000)
+        } else {
+            LogRepository.add("⚠️ Кнопка OK не найдена, нажимаем BACK")
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            handler.postDelayed({ onComplete() }, 1000)
+        }
     }
 
     private fun openSimplaDistanceInput() {
