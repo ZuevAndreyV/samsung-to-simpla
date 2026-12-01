@@ -364,53 +364,99 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     }
 
     private fun waitForExportScreenAndSelectMapTab(attempt: Int) {
-        if (!isRunning) return
-        val roots = getAllWindowRoots()
-        var mapTabNode: AccessibilityNodeInfo? = null
-        var hasExportControls = false
-        for (r in roots) {
-            val tab = findNodeByText(r, "Карта/график", exact = false)
-                ?: findNodeByText(r, "Карта", exact = false)
-            if (tab != null) {
-                mapTabNode = tab
-                hasExportControls = true
-                break
-            }
-            if (findNodeByText(r, "Отмена", exact = true) != null ||
-                findNodeByText(r, "Сохранить", exact = false) != null
-            ) {
-                hasExportControls = true
-            }
-        }
-        if (mapTabNode != null) {
-            val rect = Rect()
-            mapTabNode.getBoundsInScreen(rect)
-            if (!rect.isEmpty && rect.width() > 20 && rect.height() > 20) {
-                LogRepository.add("🗺️ Экран экспорта прогружен. Нажимаю «Карта/график» (x=${rect.centerX()}, y=${rect.centerY()})")
-                clickNodeOrParent(mapTabNode)
-                tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
-                waitForMapPreviewLoaded(0)
-                return
-            }
-        }
-        if (attempt < 12) {
-            if (attempt == 3 || attempt == 7) {
-                LogRepository.add("⏳ Экран экспорта еще прогружается (попытка ${attempt + 1}/12)...")
-            }
-            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 500L)
-            return
-        }
-        if (hasExportControls) {
-            val dm = resources.displayMetrics
-            LogRepository.add("⚠️ Вкладка текстом не найдена, нажимаю область «Карта/график»")
-            tapAt(dm.widthPixels * 0.65f, dm.heightPixels * 0.14f)
-            waitForMapPreviewLoaded(0)
-        } else {
-            LogRepository.add("❌ Экран экспорта изображения так и не загрузился")
-            isRunning = false
+    if (!isRunning) return
+    val roots = getAllWindowRoots()
+    var mapTabNode: AccessibilityNodeInfo? = null
+    var hasExportControls = false
+    
+    // 🔍 ДЕТАЛЬНАЯ ДИАГНОСТИКА: логируем, что видим на каждой попытке
+    if (attempt % 3 == 0) {
+        LogRepository.add("🔍 [попытка ${attempt + 1}] Сканирую экран экспорта...")
+        LogRepository.add("📱 Активных окон: ${roots.size}")
+        roots.forEachIndexed { index, r ->
+            val pkg = r.packageName?.toString() ?: "unknown"
+            LogRepository.add("  ├─ Окно $index: $pkg")
         }
     }
-
+    
+    for (r in roots) {
+        val pkg = r.packageName?.toString() ?: ""
+        
+        // Ищем вкладку "Карта/график" или "Карта"
+        val tab = findNodeByText(r, "Карта/график", exact = false)
+            ?: findNodeByText(r, "Карта", exact = false)
+        if (tab != null) {
+            mapTabNode = tab
+            hasExportControls = true
+            val rect = Rect()
+            tab.getBoundsInScreen(rect)
+            LogRepository.add("✅ [попытка ${attempt + 1}] Нашёл вкладку «Карта/график» в $pkg (x=${rect.centerX()}, y=${rect.centerY()})")
+            break
+        }
+        
+        // Проверяем наличие других элементов экспорта
+        val cancelBtn = findNodeByText(r, "Отмена", exact = true)
+        val saveBtn = findNodeByText(r, "Сохранить", exact = false)
+        
+        if (cancelBtn != null || saveBtn != null) {
+            hasExportControls = true
+            if (attempt % 3 == 0) {
+                val cancelText = if (cancelBtn != null) "✅ Отмена" else "❌ Отмена"
+                val saveText = if (saveBtn != null) "✅ Сохранить" else "❌ Сохранить"
+                LogRepository.add("  ├─ $pkg: $cancelText, $saveText")
+            }
+        }
+        
+        // 🔍 Логируем все TextView на экране (для отладки)
+        if (attempt == 0 || attempt == 6 || attempt == 12) {
+            val allTexts = mutableListOf<String>()
+            val allNodes = mutableListOf<AccessibilityNodeInfo>()
+            collectAllNodes(r, allNodes)
+            for (node in allNodes) {
+                val text = node.text?.toString()?.trim() ?: continue
+                if (text.isNotEmpty() && text.length < 50) {
+                    allTexts.add(text)
+                }
+            }
+            if (allTexts.isNotEmpty()) {
+                LogRepository.add("📝 [попытка ${attempt + 1}] Тексты на экране $pkg: ${allTexts.take(10).joinToString(", ")}")
+            }
+        }
+    }
+    
+    // Если нашли вкладку - нажимаем
+    if (mapTabNode != null) {
+        val rect = Rect()
+        mapTabNode.getBoundsInScreen(rect)
+        if (!rect.isEmpty && rect.width() > 20 && rect.height() > 20) {
+            LogRepository.add("🗺️ Экран экспорта прогружен. Нажимаю «Карта/график» (x=${rect.centerX()}, y=${rect.centerY()})")
+            clickNodeOrParent(mapTabNode)
+            tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
+            waitForMapPreviewLoaded(0)
+            return
+        }
+    }
+    
+    // Ждём дальше
+    if (attempt < 22) {
+        if (attempt == 5 || attempt == 12 || attempt == 18) {
+            LogRepository.add("⏳ Экран экспорта еще прогружается (попытка ${attempt + 1}/22)...")
+        }
+        handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 650L)
+        return
+    }
+    
+    // Таймаут - пробуем резервный вариант
+    if (hasExportControls) {
+        val dm = resources.displayMetrics
+        LogRepository.add("⚠️ Вкладка текстом не найдена, нажимаю область «Карта/график» по координатам")
+        tapAt(dm.widthPixels * 0.65f, dm.heightPixels * 0.14f)
+        waitForMapPreviewLoaded(0)
+    } else {
+        LogRepository.add("❌ Экран экспорта изображения так и не загрузился (нет элементов управления)")
+        isRunning = false
+    }
+}
     private fun waitForMapPreviewLoaded(attempt: Int) {
         if (!isRunning) return
         val roots = getAllWindowRoots()
