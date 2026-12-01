@@ -367,46 +367,54 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun waitForExportScreenAndSelectMapTab(attempt: Int) {
+       private fun waitForExportScreenAndSelectMapTab(attempt: Int) {
         if (!isRunning) return
+        val dm = resources.displayMetrics
         val roots = getAllWindowRoots()
-        var mapTabNode: AccessibilityNodeInfo? = null
-        var hasExportControls = false
+
+        var mapTabRect: Rect? = null
+        var hasBottomSaveBar = false
+
         for (r in roots) {
-            val tab = findNodeByText(r, "Карта/график", exact = false)
-                ?: findNodeByText(r, "Карта", exact = false)
-            if (tab != null) {
-                mapTabNode = tab
-                hasExportControls = true
-                break
-            }
-            if (findNodeByText(r, "Отмена", exact = true) != null ||
-                findNodeByText(r, "Сохранить", exact = false) != null
-            ) {
-                hasExportControls = true
+            if (r.packageName?.toString() != "com.sec.android.app.shealth") continue
+            val allNodes = mutableListOf<AccessibilityNodeInfo>()
+            collectAllNodes(r, allNodes)
+
+            for (n in allNodes) {
+                val rect = Rect()
+                n.getBoundsInScreen(rect)
+                if (rect.isEmpty) continue
+
+                // Ищем блок вкладки «Карта/график» (по данным инспектора: Rect(548, 1321 - 1072, 1475))
+                if (rect.left >= dm.widthPixels * 0.45 &&
+                    rect.right >= dm.widthPixels * 0.85 &&
+                    rect.top in (dm.heightPixels * 0.52).toInt()..(dm.heightPixels * 0.62).toInt() &&
+                    rect.height() in 90..220
+                ) {
+                    mapTabRect = rect
+                }
+
+                // Ищем нижнюю панель с кнопкой «Сохранить» (по данным инспектора: Rect(324, 2048 - 659, 2160))
+                if (rect.top in (dm.heightPixels * 0.84).toInt()..(dm.heightPixels * 0.95).toInt() &&
+                    rect.height() in 70..180 &&
+                    rect.width() in 200..500
+                ) {
+                    hasBottomSaveBar = true
+                }
             }
         }
-        if (mapTabNode != null) {
-            val rect = Rect()
-            mapTabNode.getBoundsInScreen(rect)
-            if (!rect.isEmpty && rect.width() > 20 && rect.height() > 20) {
-                LogRepository.add("🗺️ Экран экспорта открыт. Сразу нажимаю «Карта/график» (x=${rect.centerX()}, y=${rect.centerY()})")
-                clickNodeOrParent(mapTabNode)
-                waitForMapPreviewLoaded(0)
-                return
-            }
-        }
-        if (hasExportControls) {
-            val dm = resources.displayMetrics
-            val tapX = dm.widthPixels * 0.68f
-            val tapY = dm.heightPixels * 0.566f
-            LogRepository.add("🗺️ Экран экспорта открыт. Сразу тапаю вкладку «Карта/график» (x=${tapX.toInt()}, y=${tapY.toInt()})")
+
+        if (mapTabRect != null && hasBottomSaveBar) {
+            val tapX = mapTabRect.centerX().toFloat()
+            val tapY = mapTabRect.centerY().toFloat()
+            LogRepository.add("🗺️ Экран экспорта открыт! Нажимаю «Карта/график» (x=${tapX.toInt()}, y=${tapY.toInt()})")
             tapAt(tapX, tapY)
-            waitForMapPreviewLoaded(0)
+            handler.postDelayed({ waitForMapPreviewLoaded(0) }, 600L)
             return
         }
-        if (attempt < 15) {
-            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 350L)
+
+        if (attempt < 20) {
+            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 400L)
         } else {
             LogRepository.add("❌ Экран экспорта изображения так и не загрузился")
             isRunning = false
@@ -415,88 +423,71 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     private fun waitForMapPreviewLoaded(attempt: Int) {
         if (!isRunning) return
+        val dm = resources.displayMetrics
         val roots = getAllWindowRoots()
-        var tabSelected = false
         var previewReady = false
-        var saveEnabled = false
+
         for (r in roots) {
-            val tab = findNodeByText(r, "Карта/график", exact = false)
-                ?: findNodeByText(r, "Карта", exact = false)
-            if (tab != null && (tab.isSelected || tab.parent?.isSelected == true)) {
-                tabSelected = true
-            }
-            val saveBtn = findNodeByText(r, "Сохранить", exact = false)
-                ?: findNodeByDesc(r, "Сохранить")
-            if (saveBtn != null && saveBtn.isEnabled) {
-                saveEnabled = true
-            }
+            if (r.packageName?.toString() != "com.sec.android.app.shealth") continue
             val allNodes = mutableListOf<AccessibilityNodeInfo>()
             collectAllNodes(r, allNodes)
-            val hasLargePreview = allNodes.any { n ->
+            previewReady = allNodes.any { n ->
                 val rect = Rect()
                 n.getBoundsInScreen(rect)
-                val cls = n.className?.toString().orEmpty()
-                (cls.contains("ImageView") || cls.contains("ViewGroup") || cls.contains("FrameLayout")) &&
-                    rect.width() > 380 && rect.height() > 380 &&
-                    rect.top > 250 && rect.bottom < 2000
+                rect.width() > dm.widthPixels * 0.55 &&
+                    rect.height() > dm.heightPixels * 0.18 &&
+                    rect.top >= (dm.heightPixels * 0.12).toInt() &&
+                    rect.bottom <= (dm.heightPixels * 0.56).toInt()
             }
-            if (hasLargePreview) {
-                previewReady = true
-            }
+            if (previewReady) break
         }
-        if ((tabSelected && previewReady) || (previewReady && saveEnabled && attempt >= 1)) {
-            LogRepository.add("✅ Превью карты прогружено (вкладка: $tabSelected, превью: $previewReady, сохранение: $saveEnabled)")
-            handler.postDelayed({ saveSamsungShareImage() }, 700L)
+
+        if (previewReady && attempt >= 1) {
+            LogRepository.add("✅ Превью карты прогружено, сохраняю...")
+            handler.postDelayed({ saveSamsungShareImage() }, 500L)
             return
         }
-        if (attempt < 10) {
-            if (attempt == 2 && !tabSelected) {
-                LogRepository.add("🔄 Вкладка не выбрана, пробую нажать снова...")
-                for (r in roots) {
-                    val tab = findNodeByText(r, "Карта/график", exact = false)
-                    if (tab != null) {
-                        clickNodeOrParent(tab)
-                        break
-                    }
-                }
-            }
+
+        if (attempt < 6) {
             handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 400L)
         } else {
-            LogRepository.add("⚠️ Завершаю ожидание карты, перехожу к сохранению")
             saveSamsungShareImage()
         }
     }
 
     private fun saveSamsungShareImage() {
         if (!isRunning) return
+        val dm = resources.displayMetrics
         val roots = getAllWindowRoots()
+
         for (r in roots) {
-            val saveTextNode = findNodeByText(r, "Сохранить", exact = false)
-                ?: findNodeByDesc(r, "Сохранить")
-            if (saveTextNode != null) {
-                clickNodeOrParent(saveTextNode)
-                LogRepository.add("💾 Нажата кнопка «Сохранить» по элементу интерфейса")
-                handler.postDelayed({ startSimplaEntry() }, 2000L)
+            if (r.packageName?.toString() != "com.sec.android.app.shealth") continue
+            val allNodes = mutableListOf<AccessibilityNodeInfo>()
+            collectAllNodes(r, allNodes)
+            val saveContainer = allNodes.firstOrNull { n ->
+                val rect = Rect()
+                n.getBoundsInScreen(rect)
+                rect.left in (dm.widthPixels * 0.25).toInt()..(dm.widthPixels * 0.40).toInt() &&
+                    rect.right in (dm.widthPixels * 0.55).toInt()..(dm.widthPixels * 0.72).toInt() &&
+                    rect.top in (dm.heightPixels * 0.85).toInt()..(dm.heightPixels * 0.94).toInt() &&
+                    rect.height() in 70..180
+            }
+            if (saveContainer != null) {
+                val rect = Rect()
+                saveContainer.getBoundsInScreen(rect)
+                LogRepository.add("💾 Нажимаю «Сохранить» по контейнеру (x=${rect.centerX()}, y=${rect.centerY()})")
+                tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
+                handler.postDelayed({ startSimplaEntry() }, 1800L)
                 return
             }
         }
-        val root = rootInActiveWindow
-        val cancelNode = root?.let { findNodeByText(it, "Отмена", exact = true) }
-        val dm = resources.displayMetrics
-        if (cancelNode != null) {
-            val rect = Rect()
-            cancelNode.getBoundsInScreen(rect)
-            val saveX = dm.widthPixels * 0.50f
-            val saveY = rect.centerY().toFloat()
-            LogRepository.add("💾 Нажимаю «Сохранить» на панели (x=${saveX.toInt()}, y=${saveY.toInt()})")
-            tapAt(saveX, saveY)
-        } else {
-            val saveX = dm.widthPixels * 0.50f
-            val saveY = dm.heightPixels * 0.91f
-            LogRepository.add("💾 Резервный тап «Сохранить» (x=${saveX.toInt()}, y=${saveY.toInt()})")
-            tapAt(saveX, saveY)
-        }
-        handler.postDelayed({ startSimplaEntry() }, 2000L)
+
+        // Резервный клик строго по центру bounds кнопки «Сохранить» из инспектора (491, 2104)
+        val saveX = dm.widthPixels * 0.455f
+        val saveY = dm.heightPixels * 0.899f
+        LogRepository.add("💾 Нажимаю «Сохранить» (x=${saveX.toInt()}, y=${saveY.toInt()})")
+        tapAt(saveX, saveY)
+        handler.postDelayed({ startSimplaEntry() }, 1800L)
     }
 
     // ==================== ЭТАП 2: SIMPLA (СОЗДАНИЕ ЗАПИСИ) ====================
