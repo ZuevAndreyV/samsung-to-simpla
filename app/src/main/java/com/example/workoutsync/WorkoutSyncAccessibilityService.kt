@@ -102,6 +102,13 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         isRunning = false
         handler.removeCallbacksAndMessages(null)
         LogRepository.add("🛑 Перенос остановлен пользователем")
+        returnToWorkoutSync()
+    }
+
+    // 🔧 NEW: Возврат в приложение WorkoutSync после завершения работы
+    private fun returnToWorkoutSync() {
+        LogRepository.add("🏠 Возвращаюсь в WorkoutSync...")
+        launchAppClean(packageName)
     }
 
     private fun runNextCycle() {
@@ -196,6 +203,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         check(0)
     }
 
+    // ==================== ЭТАП 1: SAMSUNG HEALTH ====================
     private fun openSamsungActivityTab(attempt: Int) {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openSamsungActivityTab(attempt) })
@@ -338,6 +346,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (reachedOlderThanPeriod || scrollAttempts >= 8) {
             LogRepository.add("✅ Все тренировки за последние $scanDaysPeriod дн. уже перенесены!")
             isRunning = false
+            // 🔧 FIX: Возврат в WorkoutSync после завершения работы
+            returnToWorkoutSync()
             return
         }
         LogRepository.add("🔽 Листаю список тренировок вниз (попытка ${scrollAttempts + 1})...")
@@ -386,6 +396,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             mapTabNode.getBoundsInScreen(rect)
             if (!rect.isEmpty && rect.width() > 20 && rect.height() > 20) {
                 LogRepository.add("🗺️ Экран экспорта прогружен. Нажимаю «Карта/график» (x=${rect.centerX()}, y=${rect.centerY()})")
+                // 🔧 FIX: Убран двойной клик — оставляем только clickNodeOrParent
                 clickNodeOrParent(mapTabNode)
                 waitForMapPreviewLoaded(0)
                 return
@@ -440,24 +451,26 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 previewReady = true
             }
         }
-        if ((tabSelected && previewReady) || (previewReady && saveEnabled && attempt >= 2)) {
-            LogRepository.add("✅ Превью карты прогружено, сохраняю изображение...")
-            handler.postDelayed({ saveSamsungShareImage() }, 1400L)
+        // 🔧 FIX: Упрощены условия выхода + уменьшены задержки
+        if ((tabSelected && previewReady) || (previewReady && saveEnabled && attempt >= 1)) {
+            LogRepository.add("✅ Превью карты прогружено (вкладка: $tabSelected, превью: $previewReady, сохранение: $saveEnabled)")
+            handler.postDelayed({ saveSamsungShareImage() }, 800L)
             return
         }
         if (attempt < 12) {
-            if (attempt == 3 && !tabSelected) {
+            // 🔧 FIX: Убран двойной клик на попытке 3
+            if (attempt == 2 && !tabSelected) {
+                LogRepository.add("🔄 Вкладка не выбрана, пробую нажать снова...")
                 for (r in roots) {
                     val tab = findNodeByText(r, "Карта/график", exact = false)
                     if (tab != null) {
-                        val rect = Rect()
-                        tab.getBoundsInScreen(rect)
                         clickNodeOrParent(tab)
                         break
                     }
                 }
             }
-            handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 650L)
+            // 🔧 FIX: Уменьшен интервал проверки с 650мс до 400мс
+            handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 400L)
         } else {
             LogRepository.add("⚠️ Завершаю ожидание карты, перехожу к сохранению")
             saveSamsungShareImage()
@@ -496,6 +509,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         handler.postDelayed({ startSimplaEntry() }, 2400L)
     }
 
+    // ==================== ЭТАП 2: SIMPLA (СОЗДАНИЕ ЗАПИСИ) ====================
     private fun startSimplaEntry() {
         if (!isRunning) return
         LogRepository.add("📲 Запускаю Simpla...")
@@ -652,6 +666,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
+    // ==================== ЭТАП 2.1: ВРЕМЯ СТАРТА (КЛАВИАТУРА) ====================
     private fun openSimplaTimePicker() {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openSimplaTimePicker() })
@@ -768,6 +783,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         return false
     }
 
+    // ==================== ЭТАП 2.2: ДЛИТЕЛЬНОСТЬ (БАРАБАНЫ) ====================
     private fun openSimplaDurationPicker() {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openSimplaDurationPicker() })
@@ -876,7 +892,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         } else {
             picker.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
         }
-        handler.postDelayed({ stepPickerFallback(picker, targetValue, label, attempts + 1, onComplete) }, 260)
+        // 🔧 FIX: Ускорена прокрутка барабанов (260мс → 150мс)
+        handler.postDelayed({ stepPickerFallback(picker, targetValue, label, attempts + 1, onComplete) }, 150)
     }
 
     private fun openSimplaDistanceInput() {
@@ -947,6 +964,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
+    // ==================== ЭТАП 3: ПРИКРЕПЛЕНИЕ СКРИНШОТА КАРТЫ ====================
     private fun selectWorkoutDayInSimplaFeed() {
         if (!isRunning) return
         val workout = currentWorkout ?: return
@@ -1102,7 +1120,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (attempt < 5) {
             handler.postDelayed({ clickGallerySource(attempt + 1) }, 700)
         } else {
-            LogRepository.add("❌ Пункт «Галерея» не найдена")
+            LogRepository.add("❌ Пункт «Галерея» не найден")
             isRunning = false
         }
     }
@@ -1138,10 +1156,9 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (candidateNode != null) {
             val rect = Rect()
             candidateNode.getBoundsInScreen(rect)
-            // ✅ ИСПРАВЛЕНИЕ: Обычный короткий клик вместо long-press
+            // 🔧 FIX: Обычный короткий клик вместо long-press
             tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
             LogRepository.add("🖼️ Клик по первой фотографии в галерее (x=${rect.centerX()}, y=${rect.centerY()})")
-            // ✅ ИСПРАВЛЕНИЕ: Пауза 1.5 сек для анимации (уменьшение фото + появление галочки)
             handler.postDelayed({ confirmGallerySelection(0) }, 1500)
             return
         }
@@ -1157,150 +1174,160 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     }
 
     private fun confirmGallerySelection(attempt: Int) {
-    if (!isRunning) return
-    val allRoots = getAllWindowRoots()
-    val confirmWords = listOf("ГОТОВО", "Готово", "Добавить", "Выбрать", "DONE", "Done")
-    for (r in allRoots) {
-        // Игнорируем окно WorkoutSync (чтобы не кликнуть по логу)
-        if (r.packageName?.toString()?.contains("com.example.workoutsync") == true) continue
-        for (word in confirmWords) {
-            val nodes = findAllNodesByText(r, word, exact = false)
-            for (n in nodes) {
-                val txt = n.text?.toString() ?: ""
-                if (txt.contains("Добавление фото", ignoreCase = true)) continue
-                if (txt.length > 20) continue // защита от длинного текста лога
-                if (!n.isEnabled) {
-                    LogRepository.add("⏳ Кнопка «$txt» пока неактивна, ждём...")
-                    continue
+        if (!isRunning) return
+        val allRoots = getAllWindowRoots()
+        val confirmWords = listOf("ГОТОВО", "Готово", "Добавить", "Выбрать", "DONE", "Done")
+        for (r in allRoots) {
+            // 🔧 FIX: Игнорируем окно WorkoutSync (чтобы не кликнуть по логу)
+            if (r.packageName?.toString()?.contains("com.example.workoutsync") == true) continue
+            for (word in confirmWords) {
+                val nodes = findAllNodesByText(r, word, exact = false)
+                for (n in nodes) {
+                    val txt = n.text?.toString() ?: ""
+                    if (txt.contains("Добавление фото", ignoreCase = true)) continue
+                    if (txt.length > 20) continue // защита от длинного текста лога
+                    if (!n.isEnabled) {
+                        LogRepository.add("⏳ Кнопка «$txt» пока неактивна, ждём...")
+                        continue
+                    }
+                    clickNodeOrParent(n)
+                    LogRepository.add("✅ Нажато «$txt» в галерее, жду экран предпросмотра в Simpla...")
+                    // 🔧 FIX: после "Готово" в галерее идём в confirmSimplaPhotoPreview
+                    handler.postDelayed({ confirmSimplaPhotoPreview(0) }, 2500)
+                    return
                 }
-                clickNodeOrParent(n)
-                LogRepository.add("✅ Нажато «$txt» в галерее, жду экран предпросмотра в Simpla...")
-                // 🔧 FIX: после "Готово" в галерее идём в confirmSimplaPhotoPreview
-                handler.postDelayed({ confirmSimplaPhotoPreview(0) }, 2500)
-                return
             }
         }
+        if (attempt < 8) {
+            handler.postDelayed({ confirmGallerySelection(attempt + 1) }, 1000)
+        } else {
+            LogRepository.add("ℹ️ Кнопка «Готово» не найдена за 8 попыток, пробую продолжить")
+            handler.postDelayed({ confirmSimplaPhotoPreview(0) }, 2200)
+        }
     }
-    if (attempt < 8) {
-        handler.postDelayed({ confirmGallerySelection(attempt + 1) }, 1000)
-    } else {
-        LogRepository.add("ℹ️ Кнопка «Готово» не найдена за 8 попыток, пробую продолжить")
-        handler.postDelayed({ confirmSimplaPhotoPreview(0) }, 2200)
-    }
-}
-    
+
     // 🔧 NEW: Подтверждение предпросмотра фото в Simpla
-// Кнопка "Готово" в правом верхнем углу = финальное сохранение тренировки
-private fun confirmSimplaPhotoPreview(attempt: Int) {
-    if (!isRunning) return
-    
-    val root = rootInActiveWindow
-    if (root == null) {
-        if (attempt < 6) {
-            handler.postDelayed({ confirmSimplaPhotoPreview(attempt + 1) }, 800)
-        } else {
-            LogRepository.add("⚠️ Simpla не загрузилась после галереи")
-            isRunning = false
+    // Кнопка "Готово" в правом верхнем углу = финальное сохранение тренировки
+    private fun confirmSimplaPhotoPreview(attempt: Int) {
+        if (!isRunning) return
+
+        val root = rootInActiveWindow
+        if (root == null) {
+            if (attempt < 6) {
+                handler.postDelayed({ confirmSimplaPhotoPreview(attempt + 1) }, 800)
+            } else {
+                LogRepository.add("⚠️ Simpla не загрузилась после галереи")
+                isRunning = false
+            }
+            return
         }
-        return
-    }
-    
-    val pkg = root.packageName?.toString() ?: ""
-    if (pkg != "com.simplerun.app") {
-        if (attempt < 6) {
-            handler.postDelayed({ confirmSimplaPhotoPreview(attempt + 1) }, 800)
-        } else {
-            LogRepository.add("⚠️ Не удалось вернуться в Simpla")
-            isRunning = false
+
+        val pkg = root.packageName?.toString() ?: ""
+        if (pkg != "com.simplerun.app") {
+            if (attempt < 6) {
+                handler.postDelayed({ confirmSimplaPhotoPreview(attempt + 1) }, 800)
+            } else {
+                LogRepository.add("⚠️ Не удалось вернуться в Simpla")
+                isRunning = false
+            }
+            return
         }
-        return
-    }
-    
-    // Ищем кнопку "Готово" / "ГОТОВО" в правом верхнем углу
-    val readyWords = listOf("Готово", "ГОТОВО", "Done", "DONE")
-    val dm = resources.displayMetrics
-    for (word in readyWords) {
-        val nodes = findAllNodesByText(root, word, exact = false)
-        for (n in nodes) {
+
+        val dm = resources.displayMetrics
+        // Ищем кнопку "Готово" / "ГОТОВО" в правом верхнем углу
+        val readyWords = listOf("Готово", "ГОТОВО", "Done", "DONE")
+        for (word in readyWords) {
+            val nodes = findAllNodesByText(root, word, exact = false)
+            for (n in nodes) {
+                val rect = Rect()
+                n.getBoundsInScreen(rect)
+                val isTopRight = rect.right > dm.widthPixels * 0.6 && rect.top < dm.heightPixels * 0.25
+                if (isTopRight) {
+                    clickNodeOrParent(n)
+                    LogRepository.add("✅ Подтверждён предпросмотр фото в Simpla (кнопка «$word» в правом верхнем углу)")
+                    currentWorkout?.let { workout ->
+                        SyncedWorkoutsStore.markSynced(this, workout.id)
+                        LogRepository.add("🎉 Тренировка с картой успешно перенесена! (${workout.dateText} ${workout.startTime})")
+                    }
+                    // 🔧 FIX: Возврат Simpla на главный экран перед новым циклом
+                    handler.postDelayed({ returnSimplaToMainScreen(1) }, 1500)
+                    return
+                }
+            }
+        }
+
+        // Пробуем найти по contentDescription (галочка может быть иконкой без текста)
+        val checkNode = findNodeByDesc(root, "Готово")
+            ?: findNodeByDesc(root, "Подтвердить")
+            ?: findNodeByDesc(root, "Done")
+        if (checkNode != null) {
             val rect = Rect()
-            n.getBoundsInScreen(rect)
-            // Проверяем, что кнопка в ПРАВОМ ВЕРХНЕМ углу (x > 60% ширины, y < 25% высоты)
-            val isTopRight = rect.right > dm.widthPixels * 0.6 && rect.top < dm.heightPixels * 0.25
-            if (isTopRight) {
-                clickNodeOrParent(n)
-                LogRepository.add("✅ Подтверждён предпросмотр фото в Simpla (кнопка «$word» в правом верхнем углу)")
-                // 🔧 ФИНАЛЬНОЕ СОХРАНЕНИЕ: помечаем тренировку как перенесённую
+            checkNode.getBoundsInScreen(rect)
+            if (rect.right > dm.widthPixels * 0.6 && rect.top < dm.heightPixels * 0.25) {
+                clickNodeOrParent(checkNode)
+                LogRepository.add("✅ Подтверждён предпросмотр фото в Simpla (по описанию)")
                 currentWorkout?.let { workout ->
                     SyncedWorkoutsStore.markSynced(this, workout.id)
                     LogRepository.add("🎉 Тренировка с картой успешно перенесена! (${workout.dateText} ${workout.startTime})")
                 }
-                handler.postDelayed({ runNextCycle() }, 2500)
+                handler.postDelayed({ returnSimplaToMainScreen(1) }, 1500)
                 return
             }
         }
-    }
-    
-    // Пробуем найти по contentDescription (галочка может быть иконкой без текста)
-    val checkNode = findNodeByDesc(root, "Готово")
-        ?: findNodeByDesc(root, "Подтвердить")
-        ?: findNodeByDesc(root, "Done")
-    if (checkNode != null) {
-        val rect = Rect()
-        checkNode.getBoundsInScreen(rect)
-        if (rect.right > dm.widthPixels * 0.6 && rect.top < dm.heightPixels * 0.25) {
-            clickNodeOrParent(checkNode)
-            LogRepository.add("✅ Подтверждён предпросмотр фото в Simpla (по описанию)")
+
+        // Резервный вариант: тап по правому верхнему углу
+        if (attempt < 5) {
+            LogRepository.add("🔍 Ищу кнопку «Готово» в правом верхнем углу Simpla (попытка ${attempt + 1}/5)...")
+            handler.postDelayed({ confirmSimplaPhotoPreview(attempt + 1) }, 1000)
+        } else {
+            val tapX = dm.widthPixels * 0.92f
+            val tapY = dm.heightPixels * 0.08f
+            LogRepository.add("🖼️ Резервный тап по правому верхнему углу (x=${tapX.toInt()}, y=${tapY.toInt()})")
+            tapAt(tapX, tapY)
             currentWorkout?.let { workout ->
                 SyncedWorkoutsStore.markSynced(this, workout.id)
                 LogRepository.add("🎉 Тренировка с картой успешно перенесена! (${workout.dateText} ${workout.startTime})")
             }
-            handler.postDelayed({ runNextCycle() }, 2500)
-            return
-        }
-    }
-    
-    // Резервный вариант: тап по правому верхнему углу (координаты)
-    if (attempt < 5) {
-        LogRepository.add("🔍 Ищу кнопку «Готово» в правом верхнем углу Simpla (попытка ${attempt + 1}/5)...")
-        handler.postDelayed({ confirmSimplaPhotoPreview(attempt + 1) }, 1000)
-    } else {
-        val tapX = dm.widthPixels * 0.92f
-        val tapY = dm.heightPixels * 0.08f
-        LogRepository.add("🖼️ Резервный тап по правому верхнему углу (x=${tapX.toInt()}, y=${tapY.toInt()})")
-        tapAt(tapX, tapY)
-        currentWorkout?.let { workout ->
-            SyncedWorkoutsStore.markSynced(this, workout.id)
-            LogRepository.add("🎉 Тренировка с картой успешно перенесена! (${workout.dateText} ${workout.startTime})")
-        }
-        handler.postDelayed({ runNextCycle() }, 2500)
-    }
-}
-    
-    
-    private fun saveSimplaFinalWithPhoto(attempt: Int) {
-        if (!isRunning) return
-        val roots = getAllWindowRoots()
-        for (r in roots) {
-            val saveBtn = findNodeById(r, "com.simplerun.app:id/save")
-                ?: findNodeByText(r, "СОХРАНИТЬ", exact = false)
-            if (saveBtn != null && saveBtn.isEnabled) {
-                clickNodeOrParent(saveBtn)
-                currentWorkout?.let { workout ->
-                    SyncedWorkoutsStore.markSynced(this, workout.id)
-                    LogRepository.add("🎉 Тренировка с картой успешно перенесена! (${workout.dateText} ${workout.startTime})")
-                }
-                handler.postDelayed({ runNextCycle() }, 2500)
-                return
-            }
-        }
-        if (attempt < 16) {
-            handler.postDelayed({ saveSimplaFinalWithPhoto(attempt + 1) }, 800)
-        } else {
-            LogRepository.add("❌ Не найдена финальная кнопка СОХРАНИТЬ")
-            isRunning = false
+            handler.postDelayed({ returnSimplaToMainScreen(1) }, 1500)
         }
     }
 
+    // 🔧 NEW: Умный возврат Simpla на главный экран (без открытия формы добавления)
+    private fun returnSimplaToMainScreen(attempt: Int) {
+        if (!isRunning) return
+        val root = rootInActiveWindow
+        if (root == null) {
+            if (attempt < 5) {
+                handler.postDelayed({ returnSimplaToMainScreen(attempt + 1) }, 800)
+            } else {
+                LogRepository.add("⚠️ Simpla не отвечает, запускаю следующий цикл")
+                runNextCycle()
+            }
+            return
+        }
+        val pkg = root.packageName?.toString() ?: ""
+        if (pkg != "com.simplerun.app") {
+            runNextCycle()
+            return
+        }
+        val isMainScreen = findNodeById(root, "com.simplerun.app:id/addEvent") != null ||
+            findNodeById(root, "com.simplerun.app:id/main_my_day_events") != null ||
+            findNodeByText(root, "Мой день", exact = true) != null
+        if (isMainScreen) {
+            LogRepository.add("✅ Simpla на главном экране")
+            handler.postDelayed({ runNextCycle() }, 500)
+        } else {
+            if (attempt < 8) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                handler.postDelayed({ returnSimplaToMainScreen(attempt + 1) }, 800)
+            } else {
+                LogRepository.add("⚠️ Не удалось вернуться на главный экран Simpla, запускаю следующий цикл")
+                runNextCycle()
+            }
+        }
+    }
+
+    // ==================== ПАРСИНГ И ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ====================
     private fun parseSamsungWorkoutDescription(desc: String): WorkoutData? {
         val distRegex = Regex("""(\d+[.,]\d+)\s*км""", RegexOption.IGNORE_CASE)
         val distMatch = distRegex.find(desc) ?: return null
