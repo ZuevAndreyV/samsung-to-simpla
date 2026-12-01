@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private lateinit var copyLogButton: Button
     private lateinit var shareLogButton: Button
     private lateinit var startSyncButton: Button
+    private lateinit var stopSyncButton: Button
 
     private val handler = Handler(Looper.getMainLooper())
     private var lastLogCount = -1
@@ -63,12 +64,7 @@ class MainActivity : Activity() {
         copyLogButton = findViewById(R.id.copyLogButton)
         shareLogButton = findViewById(R.id.shareLogButton)
         startSyncButton = findViewById(R.id.startSyncButton)
-
-        logTextView.setOnLongClickListener {
-            WorkoutSyncAccessibilityService.getInstance()?.dumpActiveWindowTree()
-            Toast.makeText(this, "Дамп дерева записан в лог", Toast.LENGTH_SHORT).show()
-            true
-        }
+        stopSyncButton = findViewById(R.id.stopSyncButton)
 
         val prefs = getSharedPreferences("workout_sync_prefs", Context.MODE_PRIVATE)
         val savedDays = prefs.getInt("sync_days_period", 2)
@@ -76,7 +72,6 @@ class MainActivity : Activity() {
         inspectorSwitch.isChecked = prefs.getBoolean("inspector_mode", false)
         autoSaveSwitch.isChecked = prefs.getBoolean("auto_save", false)
 
-        // >>> ИСПРАВЛЕНИЕ #1: синхронизируем inspectorMode в LogRepository при старте
         LogRepository.inspectorMode = prefs.getBoolean("inspector_mode", false)
 
         daysPeriodEdit.addTextChangedListener(object : TextWatcher {
@@ -90,7 +85,6 @@ class MainActivity : Activity() {
 
         inspectorSwitch.setOnCheckedChangeListener { _, isChecked ->
             prefs.edit().putBoolean("inspector_mode", isChecked).apply()
-            // >>> ИСПРАВЛЕНИЕ #2: обновляем флаг в LogRepository
             LogRepository.inspectorMode = isChecked
             LogRepository.add("Инспектор: ${if (isChecked) "ВКЛ" else "ВЫКЛ"}")
         }
@@ -115,6 +109,11 @@ class MainActivity : Activity() {
             LogRepository.add("=== ЗАПУСК ПЕРЕНОСА (период: $days дн.) ===")
             WorkoutSyncAccessibilityService.getInstance()?.startAutomation()
             moveTaskToBack(true)
+        }
+
+        stopSyncButton.setOnClickListener {
+            WorkoutSyncAccessibilityService.getInstance()?.stopSync()
+            Toast.makeText(this, "Синхронизация остановлена", Toast.LENGTH_SHORT).show()
         }
 
         enableServiceButton.setOnClickListener {
@@ -202,7 +201,6 @@ object LogRepository {
     private val logs = mutableListOf<String>()
     private const val MAX_LOGS = 500
 
-    // >>> ИСПРАВЛЕНИЕ #3: добавлено поле, которое ожидает сервис
     var inspectorMode: Boolean = false
 
     @Synchronized
