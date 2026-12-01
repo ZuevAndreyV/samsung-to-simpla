@@ -896,54 +896,73 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         handler.postDelayed({ stepPickerFallback(picker, targetValue, label, attempts + 1, onComplete) }, 150)
     }
 
-    private fun openSimplaDistanceInput() {
+       private fun openSimplaDistanceInput() {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openSimplaDistanceInput() })
-        
-        // 🔧 FIX: Ищем EditText напрямую, а не TextView
-        val editField = findNodeByClass(root, "android.widget.EditText")
-        
-        if (editField != null) {
-            clickNodeOrParent(editField)
-            LogRepository.add("📏 Открыт ввод дистанции")
-            handler.postDelayed({ fillSimplaDistance() }, 1000)
-        } else {
-            // Резервный вариант: ищем по label "Дистанция"
-            val distLabel = findNodeByText(root, "Дистанция", exact = false)
-            if (distLabel != null) {
-                clickNodeOrParent(distLabel)
-                LogRepository.add("📏 Клик по label «Дистанция», жду поле ввода...")
-                handler.postDelayed({ fillSimplaDistance() }, 1500)
-            } else {
-                LogRepository.add("❌ Не найдено поле дистанции")
-                isRunning = false
+
+        // 1. Ищем контейнер строки дистанции по ID (по аналогии с llTrainingDate / llTrainingTime) или по тексту
+        val distRow = findNodeById(root, "com.simplerun.app:id/llTrainingDistance")
+            ?: findNodeById(root, "com.simplerun.app:id/llDistance")
+            ?: findNodeByText(root, "Дистанция", exact = false)
+
+        if (distRow != null) {
+            // Если сам текст и его родители не clickable, тапаем по центру всей строки (включая правую часть со значением)
+            val clicked = clickNodeOrParent(distRow)
+            if (!clicked) {
+                val rect = Rect()
+                distRow.getBoundsInScreen(rect)
+                val dm = resources.displayMetrics
+                tapAt(dm.widthPixels * 0.75f, rect.centerY().toFloat())
             }
+            LogRepository.add("📏 Нажата строка «Дистанция», жду поле ввода...")
+            handler.postDelayed({ fillSimplaDistance(0) }, 1200)
+        } else {
+            LogRepository.add("❌ Не найдена строка «Дистанция»")
+            isRunning = false
         }
     }
 
-    private fun fillSimplaDistance() {
+    private fun fillSimplaDistance(attempt: Int) {
         if (!isRunning) return
         val workout = currentWorkout ?: return
-        val root = rootInActiveWindow ?: return retry({ fillSimplaDistance() })
-        
-        val edit = findNodeByClass(root, "android.widget.EditText")
-        if (edit != null) {
+        val root = rootInActiveWindow ?: return retry({ fillSimplaDistance(attempt) })
+
+        // Ищем все EditText во всех активных окнах (учитывая всплывающие диалоги)
+        val allEdits = mutableListOf<AccessibilityNodeInfo>()
+        for (r in getAllWindowRoots()) {
+            allEdits.addAll(findAllNodesByClass(r, "android.widget.EditText"))
+        }
+
+        // Берем сфокусированное поле или последнее добавленное (обычно это поле в диалоге или поле дистанции внизу формы)
+        val targetEdit = allEdits.firstOrNull { it.isFocused } ?: allEdits.lastOrNull()
+
+        if (targetEdit != null) {
+            targetEdit.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            targetEdit.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            
             val distStr = String.format(Locale.US, "%.2f", workout.distanceKm)
-            setNodeTextAndCommit(edit, distStr)
+            setNodeTextAndCommit(targetEdit, distStr)
             LogRepository.add("⌨️ Введена дистанция: $distStr км")
+            
             handler.postDelayed({
-                val okBtn = rootInActiveWindow?.let {
-                    findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true)
+                val okBtn = getAllWindowRoots().firstNotNullOfOrNull { r ->
+                    findNodeByText(r, "OK", exact = true) ?: findNodeByText(r, "ОК", exact = true)
                 }
-                if (okBtn != null) clickNodeOrParent(okBtn)
+                if (okBtn != null) {
+                    clickNodeOrParent(okBtn)
+                    LogRepository.add("✅ Нажато OK в окне дистанции")
+                }
                 handler.postDelayed({ saveSimplaInitialCard() }, 1000)
             }, 600)
+        } else if (attempt < 5) {
+            LogRepository.add("⏳ Поле ввода дистанции ещё не появилось (попытка ${attempt + 1}/5)...")
+            handler.postDelayed({ fillSimplaDistance(attempt + 1) }, 800)
         } else {
-            // 🔧 FIX: Добавляем retry вместо немедленной остановки
-            LogRepository.add("⏳ Поле ввода дистанции ещё не появилось, жду...")
-            handler.postDelayed({ fillSimplaDistance() }, 1000)
+            LogRepository.add("❌ Не удалось найти EditText для ввода дистанции")
+            isRunning = false
         }
     }
+
 
     private fun saveSimplaInitialCard() {
         if (!isRunning) return
