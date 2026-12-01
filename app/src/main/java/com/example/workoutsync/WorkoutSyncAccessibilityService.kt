@@ -103,27 +103,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         LogRepository.add("🛑 Перенос остановлен пользователем")
     }
-
-    fun dumpActiveWindowTree() {
-        val root = rootInActiveWindow ?: run {
-            LogRepository.add("⚠️ Дерево недоступно (rootInActiveWindow == null)")
-            return
-        }
-        val sb = StringBuilder()
-        fun dump(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 15) return
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            val indent = "  ".repeat(depth)
-            sb.append("${indent}${node.className} | id=${node.viewIdResourceName} | text='${node.text}' | desc='${node.contentDescription}' | bounds=$rect | editable=${node.isEditable} | scrollable=${node.isScrollable}\n")
-            for (i in 0 until node.childCount) {
-                dump(node.getChild(i), depth + 1)
-            }
-        }
-        dump(root, 0)
-        LogRepository.add("=== ДАМП ДЕРЕВА ===\n$sb")
-    }
-
+   
     private fun runNextCycle() {
         if (!isRunning) return
         currentWorkout = null
