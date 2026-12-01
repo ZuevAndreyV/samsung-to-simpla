@@ -44,7 +44,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     )
 
     private var currentWorkout: WorkoutData? = null
-    private var scanDaysPeriod: Int = 2
+    private var scanDaysPeriod: Int = 1
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -83,7 +83,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     fun startAutomation() {
         val prefs = getSharedPreferences("workout_sync_prefs", Context.MODE_PRIVATE)
-        val days = prefs.getInt("sync_days_period", 2)
+        val days = prefs.getInt("sync_days_period", 1)
         startSync(days)
     }
 
@@ -251,7 +251,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             rect.left
         }
         if (topBarIcons.size >= 3) {
-            val secondIcon = topBarIcons[1]
+            val secondIcon = topBarIcons
             val rect = Rect()
             secondIcon.getBoundsInScreen(rect)
             clickNodeOrParent(secondIcon)
@@ -357,8 +357,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             ?: findNodeByDesc(root, "Поделиться")
         if (shareBtn != null) {
             clickNodeOrParent(shareBtn)
-            LogRepository.add("📤 Нажата кнопка «Поделиться», жду открытия экрана экспорта...")
-            handler.postDelayed({ waitForExportScreenAndSelectMapTab(0) }, 600L)
+            LogRepository.add("📤 Нажата кнопка «Поделиться», жду прогрузки экрана экспорта...")
+            handler.postDelayed({ waitForExportScreenAndSelectMapTab(0) }, 2200L)
         } else if (attempt < 6) {
             handler.postDelayed({ clickSamsungShareButton(attempt + 1) }, 600)
         } else {
@@ -367,59 +367,50 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ==================== ЭТАП 1.2: ЭКСПОРТ КАРТЫ SAMSUNG HEALTH ====================
+    // ==================== ЭТАП 1.2: ЭКСПОРТ КАРТЫ SAMSUNG HEALTH (РАБОЧИЙ АЛГОРИТМ ВЕТКИ) ====================
     private fun waitForExportScreenAndSelectMapTab(attempt: Int) {
         if (!isRunning) return
-        val dm = resources.displayMetrics
         val roots = getAllWindowRoots()
+        var mapTabNode: AccessibilityNodeInfo? = null
+        var hasExportControls = false
 
-        var tabBarNode: AccessibilityNodeInfo? = null
         for (r in roots) {
-            if (r.packageName?.toString() != "com.sec.android.app.shealth") continue
-            tabBarNode = findNodeById(r, "com.sec.android.app.shealth:id/extended_share_tab")
-            if (tabBarNode != null) break
+            val tab = findNodeByText(r, "Карта/график", exact = false)
+            if (tab != null) {
+                mapTabNode = tab
+                hasExportControls = true
+                break
+            }
+            if (findNodeByText(r, "Отмена", exact = true) != null ||
+                findNodeByText(r, "Сохранить", exact = false) != null ||
+                findNodeById(r, "com.sec.android.app.shealth:id/extended_share_tab") != null
+            ) {
+                hasExportControls = true
+            }
         }
-        if (tabBarNode != null) {
+        if (mapTabNode != null) {
             val rect = Rect()
-            tabBarNode.getBoundsInScreen(rect)
-            if (rect.top in (dm.heightPixels * 0.50).toInt()..(dm.heightPixels * 0.65).toInt()) {
-                LogRepository.add("🗺️ Экран экспорта открыт, жду завершения анимации...")
-                handler.postDelayed({
-                    tabBarNode.refresh()
-                    val tabChildren = mutableListOf<AccessibilityNodeInfo>()
-                    collectAllNodes(tabBarNode, tabChildren)
-                    val rightTab = tabChildren.filter { n ->
-                        val r = Rect()
-                        n.getBoundsInScreen(r)
-                        r.width() in 120..(dm.widthPixels / 2) &&
-                            r.height() in 60..220 &&
-                            r.centerX() > dm.widthPixels * 0.5
-                    }.maxByOrNull { n ->
-                        val r = Rect()
-                        n.getBoundsInScreen(r)
-                        r.centerX()
-                    }
-
-                    if (rightTab != null) {
-                        val r = Rect()
-                        rightTab.getBoundsInScreen(r)
-                        val clicked = clickNodeOrParent(rightTab)
-                        LogRepository.add("🗺️ Нажимаю «Карта/график» (click=$clicked, x=${r.centerX()}, y=${r.centerY()})")
-                        if (!clicked) tapAt(r.centerX().toFloat(), r.centerY().toFloat(), 150L)
-                    } else {
-                        val tapX = dm.widthPixels * 0.75f
-                        val tapY = rect.centerY().toFloat()
-                        LogRepository.add("🗺️ Тап по «Карта/график» (x=${tapX.toInt()}, y=${tapY.toInt()})")
-                        tapAt(tapX, tapY, 150L)
-                    }
-                    handler.postDelayed({ waitForMapPreviewLoaded(0) }, 1400L)
-                }, 1300L)
+            mapTabNode.getBoundsInScreen(rect)
+            if (!rect.isEmpty && rect.width() > 20 && rect.height() > 20) {
+                LogRepository.add("🗺️ Экран экспорта прогружен. Нажимаю «Карта/график» (x=${rect.centerX()}, y=${rect.centerY()})")
+                clickNodeOrParent(mapTabNode)
+                waitForMapPreviewLoaded(0)
                 return
             }
         }
 
-        if (attempt < 25) {
-            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 350L)
+        if (hasExportControls && attempt >= 2) {
+            val dm = resources.displayMetrics
+            val tapX = dm.widthPixels * 0.677f
+            val tapY = dm.heightPixels * 0.567f
+            LogRepository.add("🗺️ Нажимаю «Карта/график» по координатам вкладки (x=${tapX.toInt()}, y=${tapY.toInt()})")
+            tapAt(tapX, tapY)
+            waitForMapPreviewLoaded(0)
+            return
+        }
+
+        if (attempt < 18) {
+            handler.postDelayed({ waitForExportScreenAndSelectMapTab(attempt + 1) }, 700L)
         } else {
             LogRepository.add("❌ Экран экспорта изображения так и не загрузился")
             isRunning = false
@@ -428,49 +419,90 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
 
     private fun waitForMapPreviewLoaded(attempt: Int) {
         if (!isRunning) return
-        if (attempt < 1) {
-            handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 1200L)
+        val roots = getAllWindowRoots()
+        var tabSelected = false
+        var previewReady = false
+        var saveEnabled = false
+
+        for (r in roots) {
+            val tab = findNodeByText(r, "Карта/график", exact = false)
+            if (tab != null && (tab.isSelected || tab.parent?.isSelected == true)) {
+                tabSelected = true
+            }
+            val saveBtn = findNodeByText(r, "Сохранить", exact = false)
+                ?: findNodeByDesc(r, "Сохранить")
+            if (saveBtn != null && saveBtn.isEnabled) {
+                saveEnabled = true
+            }
+            val allNodes = mutableListOf<AccessibilityNodeInfo>()
+            collectAllNodes(r, allNodes)
+            val hasLargePreview = allNodes.any { n ->
+                val rect = Rect()
+                n.getBoundsInScreen(rect)
+                val cls = n.className?.toString().orEmpty()
+                (cls.contains("ImageView") || cls.contains("ViewGroup") || cls.contains("FrameLayout")) &&
+                    rect.width() > 380 && rect.height() > 380 &&
+                    rect.top > 250 && rect.bottom < 2000
+            }
+            if (hasLargePreview) {
+                previewReady = true
+            }
+        }
+
+        if ((tabSelected && previewReady) || (previewReady && saveEnabled && attempt >= 1)) {
+            LogRepository.add("✅ Превью карты прогружено (вкладка: $tabSelected, превью: $previewReady, сохранение: $saveEnabled)")
+            handler.postDelayed({ saveSamsungShareImage() }, 900L)
             return
         }
-        LogRepository.add("✅ Карта прогружена, сохраняю...")
-        saveSamsungShareImage()
+
+        if (attempt < 6) {
+            if (attempt == 2 && !tabSelected) {
+                LogRepository.add("🔄 Вкладка не выбрана, пробую нажать снова...")
+                for (r in roots) {
+                    val tab = findNodeByText(r, "Карта/график", exact = false)
+                    if (tab != null) {
+                        clickNodeOrParent(tab)
+                        break
+                    }
+                }
+            }
+            handler.postDelayed({ waitForMapPreviewLoaded(attempt + 1) }, 700L)
+        } else {
+            LogRepository.add("⚠️ Завершаю ожидание карты, перехожу к сохранению")
+            saveSamsungShareImage()
+        }
     }
 
     private fun saveSamsungShareImage() {
         if (!isRunning) return
-        val dm = resources.displayMetrics
-        var barNode: AccessibilityNodeInfo? = null
-
-        for (r in getAllWindowRoots()) {
-            if (r.packageName?.toString() != "com.sec.android.app.shealth") continue
-            barNode = findNodeById(r, "com.sec.android.app.shealth:id/extended_share_edit_app_bar")
-            if (barNode != null) break
-        }
-
-        if (barNode != null) {
-            val barChildren = mutableListOf<AccessibilityNodeInfo>()
-            collectAllNodes(barNode, barChildren)
-            val saveBtn = barChildren.firstOrNull { n ->
-                val r = Rect()
-                n.getBoundsInScreen(r)
-                n != barNode && r.width() in 80..450 && r.height() in 60..200 && r.centerX() < dm.widthPixels * 0.65
-            }
-            if (saveBtn != null) {
-                val r = Rect()
-                saveBtn.getBoundsInScreen(r)
-                val clicked = saveBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                LogRepository.add("💾 Нажимаю «Сохранить» (ACTION_CLICK=$clicked, x=${r.centerX()}, y=${r.centerY()})")
-                if (!clicked) tapAt(r.centerX().toFloat(), r.centerY().toFloat(), 150L)
-                handler.postDelayed({ startSimplaEntry() }, 3500L)
+        val roots = getAllWindowRoots()
+        for (r in roots) {
+            val saveTextNode = findNodeByText(r, "Сохранить", exact = false)
+                ?: findNodeByDesc(r, "Сохранить")
+            if (saveTextNode != null) {
+                clickNodeOrParent(saveTextNode)
+                LogRepository.add("💾 Нажата кнопка «Сохранить» по элементу интерфейса")
+                handler.postDelayed({ startSimplaEntry() }, 2500L)
                 return
             }
         }
-
-        val saveX = dm.widthPixels * 0.455f
-        val saveY = 2104f
-        LogRepository.add("💾 Тап «Сохранить» (x=${saveX.toInt()}, y=${saveY.toInt()})")
-        tapAt(saveX, saveY, 150L)
-        handler.postDelayed({ startSimplaEntry() }, 3500L)
+        val dm = resources.displayMetrics
+        val root = rootInActiveWindow
+        val cancelNode = root?.let { findNodeByText(it, "Отмена", exact = true) }
+        if (cancelNode != null) {
+            val rect = Rect()
+            cancelNode.getBoundsInScreen(rect)
+            val saveX = dm.widthPixels * 0.50f
+            val saveY = rect.centerY().toFloat()
+            LogRepository.add("💾 Нажимаю «Сохранить» на панели (x=${saveX.toInt()}, y=${saveY.toInt()})")
+            tapAt(saveX, saveY)
+        } else {
+            val saveX = dm.widthPixels * 0.455f
+            val saveY = 2104f
+            LogRepository.add("💾 Резервный тап «Сохранить» (x=${saveX.toInt()}, y=${saveY.toInt()})")
+            tapAt(saveX, saveY)
+        }
+        handler.postDelayed({ startSimplaEntry() }, 2500L)
     }
     // ==================== ЭТАП 2: SIMPLA (СОЗДАНИЕ ЗАПИСИ) ====================
     private fun startSimplaEntry() {
@@ -671,8 +703,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             handler.postDelayed({ openSimplaDurationPicker() }, 1000)
             return
         }
-        val hourEdit = edits[0]
-        val minuteEdit = edits[1]
+        val hourEdit = edits
+        val minuteEdit = edits
         hourEdit.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         hourEdit.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         handler.postDelayed({
@@ -745,7 +777,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         return false
     }
 
-    // ==================== ЭТАП 2.2: ДЛИТЕЛЬНОСТЬ (БАРАБАНЫ) ====================
+    // ==================== ЭТАП 2.2: ДЛИТЕЛЬНОСТЬ (УСКОРЕННЫЕ БАРАБАНЫ) ====================
     private fun openSimplaDurationPicker() {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openSimplaDurationPicker() })
@@ -754,7 +786,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         if (durRow != null) {
             clickNodeOrParent(durRow)
             LogRepository.add("⏱️ Открыт выбор длительности (барабаны)")
-            handler.postDelayed({ enterDurationDirectly() }, 1200)
+            handler.postDelayed({ enterDurationDirectly() }, 1000)
         } else {
             LogRepository.add("❌ Не найдено поле длительности")
             isRunning = false
@@ -773,31 +805,31 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             }
         if (pickers.size >= 3) {
             LogRepository.add("⌨️ Ввожу длительность: ${workout.hours}ч ${workout.minutes}м ${workout.seconds}с")
-            setSingleDurationField(pickers[0], workout.hours, "Часы") {
-                setSingleDurationField(pickers[1], workout.minutes, "Минуты") {
-                    setSingleDurationField(pickers[2], workout.seconds, "Секунды") {
+            setSingleDurationField(pickers, workout.hours, "Часы") {
+                setSingleDurationField(pickers, workout.minutes, "Минуты") {
+                    setSingleDurationField(pickers, workout.seconds, "Секунды") {
                         handler.postDelayed({
                             val okBtn = rootInActiveWindow?.let {
                                 findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true)
                             }
                             if (okBtn != null) clickNodeOrParent(okBtn)
                             LogRepository.add("✅ Длительность сохранена")
-                            handler.postDelayed({ openSimplaDistanceInput() }, 1000)
-                        }, 600)
+                            handler.postDelayed({ openSimplaDistanceInput() }, 900)
+                        }, 500)
                     }
                 }
             }
         } else if (pickers.size == 2) {
             LogRepository.add("⌨️ Ввожу длительность (2 барабана): ${workout.hours}ч ${workout.minutes}м")
-            setSingleDurationField(pickers[0], workout.hours, "Часы") {
-                setSingleDurationField(pickers[1], workout.minutes, "Минуты") {
+            setSingleDurationField(pickers, workout.hours, "Часы") {
+                setSingleDurationField(pickers, workout.minutes, "Минуты") {
                     handler.postDelayed({
                         val okBtn = rootInActiveWindow?.let {
                             findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true)
                         }
                         if (okBtn != null) clickNodeOrParent(okBtn)
-                        handler.postDelayed({ openSimplaDistanceInput() }, 1000)
-                    }, 600)
+                        handler.postDelayed({ openSimplaDistanceInput() }, 900)
+                    }, 500)
                 }
             }
         } else {
@@ -888,7 +920,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 tapAt(dm.widthPixels * 0.75f, rect.centerY().toFloat())
             }
             LogRepository.add("📏 Нажата строка «Дистанция», жду диалог ввода...")
-            handler.postDelayed({ fillSimplaDistance(0) }, 1100)
+            handler.postDelayed({ fillSimplaDistance(0) }, 1000)
         } else {
             LogRepository.add("❌ Не найдена строка «Дистанция»")
             isRunning = false
@@ -917,11 +949,11 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                         break
                     }
                 }
-                handler.postDelayed({ saveSimplaInitialCard() }, 1000)
+                handler.postDelayed({ saveSimplaInitialCard() }, 900)
             }, 600)
         } else if (attempt < 5) {
             LogRepository.add("⏳ Поле ввода дистанции ещё не появилось (${attempt + 1}/5)...")
-            handler.postDelayed({ fillSimplaDistance(attempt + 1) }, 800)
+            handler.postDelayed({ fillSimplaDistance(attempt + 1) }, 700)
         } else {
             LogRepository.add("❌ Не удалось найти поле ввода дистанции")
             isRunning = false
@@ -1169,7 +1201,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                     }
                     clickNodeOrParent(n)
                     LogRepository.add("✅ Нажато «$txt» в галерее, жду экран предпросмотра в Simpla...")
-                    handler.postDelayed({ confirmSimplaPhotoPreview(0) }, 2500)
+                    handler.postDelayed({ confirmSimplaPhotoPreview(0) }, 2200)
                     return
                 }
             }
@@ -1178,7 +1210,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             handler.postDelayed({ confirmGallerySelection(attempt + 1) }, 1000)
         } else {
             LogRepository.add("ℹ️ Кнопка «Готово» не найдена за 8 попыток, пробую продолжить")
-            handler.postDelayed({ confirmSimplaPhotoPreview(0) }, 2200)
+            handler.postDelayed({ confirmSimplaPhotoPreview(0) }, 2000)
         }
     }
 
@@ -1214,12 +1246,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                 val isTopRight = rect.right > dm.widthPixels * 0.6 && rect.top < dm.heightPixels * 0.25
                 if (isTopRight) {
                     clickNodeOrParent(n)
-                    LogRepository.add("✅ Подтверждён предпросмотр фото в Simpla (кнопка «$word» в правом верхнем углу)")
-                    currentWorkout?.let { workout ->
-                        SyncedWorkoutsStore.markSynced(this, workout.id)
-                        LogRepository.add("🎉 Тренировка с картой успешно перенесена! (${workout.dateText} ${workout.startTime})")
-                    }
-                    handler.postDelayed({ returnSimplaToMainScreen(1) }, 1500)
+                    LogRepository.add("✅ Подтверждён предпросмотр фото в Simpla (кнопка «$word» наверху), жду прогрузку...")
+                    handler.postDelayed({ saveEditedSimplaCardWithPhoto(0) }, 1500)
                     return
                 }
             }
@@ -1232,28 +1260,43 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             checkNode.getBoundsInScreen(rect)
             if (rect.right > dm.widthPixels * 0.6 && rect.top < dm.heightPixels * 0.25) {
                 clickNodeOrParent(checkNode)
-                LogRepository.add("✅ Подтверждён предпросмотр фото в Simpla (по описанию)")
-                currentWorkout?.let { workout ->
-                    SyncedWorkoutsStore.markSynced(this, workout.id)
-                    LogRepository.add("🎉 Тренировка с картой успешно перенесена! (${workout.dateText} ${workout.startTime})")
-                }
-                handler.postDelayed({ returnSimplaToMainScreen(1) }, 1500)
+                LogRepository.add("✅ Подтверждён предпросмотр фото в Simpla, жду прогрузку...")
+                handler.postDelayed({ saveEditedSimplaCardWithPhoto(0) }, 1500)
                 return
             }
         }
         if (attempt < 5) {
             LogRepository.add("🔍 Ищу кнопку «Готово» в правом верхнем углу Simpla (попытка ${attempt + 1}/5)...")
-            handler.postDelayed({ confirmSimplaPhotoPreview(attempt + 1) }, 1000)
+            handler.postDelayed({ confirmSimplaPhotoPreview(attempt + 1) }, 900)
         } else {
             val tapX = dm.widthPixels * 0.92f
             val tapY = dm.heightPixels * 0.08f
             LogRepository.add("🖼️ Резервный тап по правому верхнему углу (x=${tapX.toInt()}, y=${tapY.toInt()})")
             tapAt(tapX, tapY)
+            handler.postDelayed({ saveEditedSimplaCardWithPhoto(0) }, 1500)
+        }
+    }
+
+    private fun saveEditedSimplaCardWithPhoto(attempt: Int) {
+        if (!isRunning) return
+        val root = rootInActiveWindow ?: return retry({ saveEditedSimplaCardWithPhoto(attempt) })
+
+        val saveBtn = findNodeById(root, "com.simplerun.app:id/save")
+            ?: findNodeByText(root, "СОХРАНИТЬ", exact = false)
+
+        if (saveBtn != null) {
+            clickNodeOrParent(saveBtn)
+            LogRepository.add("💾 Нажата финальная кнопка «СОХРАНИТЬ» карточки с фото")
             currentWorkout?.let { workout ->
                 SyncedWorkoutsStore.markSynced(this, workout.id)
                 LogRepository.add("🎉 Тренировка с картой успешно перенесена! (${workout.dateText} ${workout.startTime})")
             }
-            handler.postDelayed({ returnSimplaToMainScreen(1) }, 1500)
+            handler.postDelayed({ returnSimplaToMainScreen(1) }, 1500L)
+        } else if (attempt < 5) {
+            handler.postDelayed({ saveEditedSimplaCardWithPhoto(attempt + 1) }, 800L)
+        } else {
+            LogRepository.add("❌ Не найдена финальная кнопка «СОХРАНИТЬ» после добавления фото")
+            isRunning = false
         }
     }
     private fun returnSimplaToMainScreen(attempt: Int) {
@@ -1294,14 +1337,14 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     private fun parseSamsungWorkoutDescription(desc: String): WorkoutData? {
         val distRegex = Regex("""(\d+[.,]\d+)\s*км""", RegexOption.IGNORE_CASE)
         val distMatch = distRegex.find(desc) ?: return null
-        val distanceKm = distMatch.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
-        val timeRegex = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
+        val distanceKm = distMatch.groupValues.replace(',', '.').toDoubleOrNull() ?: return null
+        val timeRegex = Regex("""\b(?\d|2[0-3]):([0-5]\d)\b""")
         val timeMatch = timeRegex.find(desc) ?: return null
         val startTime = String.format(
             Locale.US,
             "%02d:%02d",
-            timeMatch.groupValues[1].toInt(),
-            timeMatch.groupValues[2].toInt()
+            timeMatch.groupValues.toInt(),
+            timeMatch.groupValues.toInt()
         )
         val (hours, minutes, seconds) = parseDurationRussian(desc)
         if (hours == 0 && minutes == 0 && seconds == 0) return null
@@ -1331,9 +1374,9 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         var h = 0
         var m = 0
         var s = 0
-        Regex("""(\d+)\s*ч""").find(text)?.let { h = it.groupValues[1].toIntOrNull() ?: 0 }
-        Regex("""(\d+)\s*мин""").find(text)?.let { m = it.groupValues[1].toIntOrNull() ?: 0 }
-        Regex("""(\d+)\s*с""").find(text)?.let { s = it.groupValues[1].toIntOrNull() ?: 0 }
+        Regex("""(\d+)\s*ч""").find(text)?.let { h = it.groupValues.toIntOrNull() ?: 0 }
+        Regex("""(\d+)\s*мин""").find(text)?.let { m = it.groupValues.toIntOrNull() ?: 0 }
+        Regex("""(\d+)\s*с""").find(text)?.let { s = it.groupValues.toIntOrNull() ?: 0 }
         return Triple(h, m, s)
     }
 
@@ -1354,8 +1397,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         val dateRegex = Regex("""(\d{1,2})\s+(янв|фев|мар|апр|мая|май|июн|июл|авг|сен|окт|ноя|дек)[а-я]*""", RegexOption.IGNORE_CASE)
         val match = dateRegex.find(desc)
         if (match != null) {
-            val day = match.groupValues[1].toIntOrNull() ?: cal.get(Calendar.DAY_OF_MONTH)
-            val mKey = match.groupValues[2].lowercase(Locale("ru"))
+            val day = match.groupValues.toIntOrNull() ?: cal.get(Calendar.DAY_OF_MONTH)
+            val mKey = match.groupValues.lowercase(Locale("ru"))
             val monthIdx = months[mKey] ?: cal.get(Calendar.MONTH)
             var year = cal.get(Calendar.YEAR)
             if (monthIdx > cal.get(Calendar.MONTH) + 1) {
