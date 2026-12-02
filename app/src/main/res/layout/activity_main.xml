@@ -14,20 +14,11 @@
         android:textStyle="bold"
         android:paddingBottom="10dp" />
 
-    <CheckBox
-        android:id="@+id/includeYesterdayCheckbox"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Включая вчера (по умолчанию — только за сегодня)"
-        android:checked="false"
-        android:textSize="14sp"
-        android:layout_marginBottom="8dp" />
-
     <Switch
         android:id="@+id/inspectorSwitch"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Режим инспектора (запись элементов)"
+        android:text="Режим инспектора"
         android:layout_marginBottom="10dp" />
 
     <Button
@@ -54,7 +45,7 @@
         android:id="@+id/clearHistoryButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Сбросить базу перенесенных (тест заново)"
+        android:text="Сбросить базу перенесенных"
         android:layout_marginTop="6dp" />
 
     <LinearLayout
@@ -68,7 +59,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Скопировать лог" />
+            android:text="COPY" />
 
         <Button
             android:id="@+id/shareLogButton"
@@ -76,7 +67,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginStart="6dp"
-            android:text="Отправить лог" />
+            android:text="SEND" />
 
         <Button
             android:id="@+id/clearLogButton"
@@ -84,7 +75,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginStart="6dp"
-            android:text="Очистить" />
+            android:text="CLEAR" />
     </LinearLayout>
 
     <TextView
