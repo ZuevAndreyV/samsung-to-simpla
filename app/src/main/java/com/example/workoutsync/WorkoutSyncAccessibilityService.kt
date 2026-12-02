@@ -521,8 +521,9 @@ private fun checkMapTabSelected(attempt: Int) {
 
     val tabContainer = findNodeById(shealthRoot, "com.sec.android.app.shealth:id/extended_share_tab")
     val mapTab = tabContainer?.getChild(1)
+    val firstChild = mapTab?.getChild(0)
     val isSelected = mapTab?.isSelected == true ||
-        (mapTab?.getChild(0)?.text?.toString() == "Карта/график" && mapTab.getChild(0).isSelected)
+        (firstChild?.text?.toString() == "Карта/график" && firstChild?.isSelected == true)
 
     if (isSelected || attempt >= 3) {
         LogRepository.add("✅ Вкладка «Карта/график» активна (попытка $attempt). Ждём прогрузку карты...")
@@ -531,7 +532,7 @@ private fun checkMapTabSelected(attempt: Int) {
     }
 
     LogRepository.add("🔄 Вкладка не активировалась, повторный клик (${attempt + 1}/3)...")
-    tabContainer.getChild(1)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    tabContainer?.getChild(1)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     handler.postDelayed({ checkMapTabSelected(attempt + 1) }, 1000L)
 }
 
