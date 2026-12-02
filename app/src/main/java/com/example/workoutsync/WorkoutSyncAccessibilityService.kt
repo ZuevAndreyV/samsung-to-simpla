@@ -455,7 +455,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     }
 
     // 🔧 NEW: ищем и кликаем по вкладке «Карта/график»
-    private fun trySelectMapTab(attempt: Int) {
+private fun trySelectMapTab(attempt: Int) {
     if (!isRunning) return
     val roots = getAllWindowRoots()
     var shealthRoot: AccessibilityNodeInfo? = null
@@ -471,38 +471,68 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         return
     }
 
-    // 1. Пробуем найти текст (мало ли)
-    val mapTabText = findNodeByText(shealthRoot, "Карта/график", exact = false)
-        ?: findNodeByText(shealthRoot, "Карта", exact = false)
-    if (mapTabText != null) {
-        val rect = Rect()
-        mapTabText.getBoundsInScreen(rect)
-        LogRepository.add("🗺️ Нашли «Карта/график» по тексту (x=${rect.centerX()}, y=${rect.centerY()})")
-        tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
-        handler.postDelayed({ dumpAfterMapClick(0) }, 2500L)
+    val tabContainer = findNodeById(shealthRoot, "com.sec.android.app.shealth:id/extended_share_tab")
+    if (tabContainer == null || tabContainer.childCount < 2) {
+        if (attempt < 8) {
+            LogRepository.add("⏳ Ждём прогрузку вкладок (${attempt + 1}/8)...")
+            handler.postDelayed({ trySelectMapTab(attempt + 1) }, 700L)
+        } else {
+            LogRepository.add("❌ Вкладки не прогрузились")
+            isRunning = false
+        }
         return
     }
 
-    // 2. Клик по координатам из extended_share_tab
-    val tabLayout = findNodeById(shealthRoot, "com.sec.android.app.shealth:id/extended_share_tab")
-    if (tabLayout != null) {
+    // Второй ребёнок = «Карта/график»
+    val mapTab = tabContainer.getChild(1)
+    if (mapTab != null && mapTab.isClickable) {
         val rect = Rect()
-        tabLayout.getBoundsInScreen(rect)
-        val x = rect.left + (rect.width() * 0.75f)  // правая четверть = «Карта/график»
-        val y = rect.centerY().toFloat()
-        LogRepository.add("🗺️ Клик по координатам вкладки (x=${x.toInt()}, y=${y.toInt()}) из extended_share_tab bounds=[${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
-        tapAt(x, y)
-        handler.postDelayed({ dumpAfterMapClick(0) }, 2500L)
-        return
-    }
-
-    if (attempt < 5) {
-        LogRepository.add("⏳ extended_share_tab ещё не в дереве (${attempt + 1}/5)...")
-        handler.postDelayed({ trySelectMapTab(attempt + 1) }, 700L)
+        mapTab.getBoundsInScreen(rect)
+        LogRepository.add("🗺️ Нашли кликабельный «Карта/график» bounds=[${rect.left},${rect.top}][${rect.right},${rect.bottom}]. Кликаем.")
+        mapTab.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        handler.postDelayed({ checkMapTabSelected(0) }, 1200L)
     } else {
-        LogRepository.add("❌ Не нашли ни текст, ни extended_share_tab")
-        isRunning = false
+        // Резерв — тап по координатам
+        val rect = Rect()
+        tabContainer.getBoundsInScreen(rect)
+        val x = rect.left + (rect.width() * 0.75f)
+        val y = rect.centerY().toFloat()
+        LogRepository.add("🗺️ Клик по координатам «Карта/график» (x=${x.toInt()}, y=${y.toInt()})")
+        tapAt(x, y, 150)  // чуть дольше, чем 80 мс
+        handler.postDelayed({ checkMapTabSelected(0) }, 1200L)
     }
+}
+
+private fun checkMapTabSelected(attempt: Int) {
+    if (!isRunning) return
+    val roots = getAllWindowRoots()
+    var shealthRoot: AccessibilityNodeInfo? = null
+    for (r in roots) {
+        if (r.packageName?.toString() == "com.sec.android.app.shealth") {
+            shealthRoot = r
+            break
+        }
+    }
+    if (shealthRoot == null) {
+        if (attempt < 3) handler.postDelayed({ checkMapTabSelected(attempt + 1) }, 700L)
+        else { LogRepository.add("❌ Samsung Health исчез"); isRunning = false }
+        return
+    }
+
+    val tabContainer = findNodeById(shealthRoot, "com.sec.android.app.shealth:id/extended_share_tab")
+    val mapTab = tabContainer?.getChild(1)
+    val isSelected = mapTab?.isSelected == true ||
+        (mapTab?.getChild(0)?.text?.toString() == "Карта/график" && mapTab.getChild(0).isSelected)
+
+    if (isSelected || attempt >= 3) {
+        LogRepository.add("✅ Вкладка «Карта/график» активна (попытка $attempt). Ждём прогрузку карты...")
+        handler.postDelayed({ dumpAfterMapClick(0) }, 1500L)
+        return
+    }
+
+    LogRepository.add("🔄 Вкладка не активировалась, повторный клик (${attempt + 1}/3)...")
+    tabContainer.getChild(1)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    handler.postDelayed({ checkMapTabSelected(attempt + 1) }, 1000L)
 }
 
 private fun dumpAfterMapClick(attempt: Int) {
@@ -517,60 +547,51 @@ private fun dumpAfterMapClick(attempt: Int) {
     }
     if (shealthRoot == null) {
         if (attempt < 3) handler.postDelayed({ dumpAfterMapClick(attempt + 1) }, 700L)
-        else { LogRepository.add("❌ Samsung Health исчез после клика"); isRunning = false }
+        else { LogRepository.add("❌ Samsung Health исчез"); isRunning = false }
         return
     }
 
-    // Ждём, пока RecyclerView получит контент (children > 0)
+    // Ждём, пока содержимое карты прогрузится — ищем большой ImageView/ViewGroup
+    // под RecyclerView (высота > 300)
     val recycler = findNodeById(shealthRoot, "com.sec.android.app.shealth:id/extended_share_content_recyclerview")
-    val recyclerReady = recycler != null && recycler.childCount > 0
-    if (!recyclerReady && attempt < 5) {
-        LogRepository.add("⏳ Ждём прогрузку RecyclerView (${attempt + 1}/5)...")
+    val hasMapContent = recycler != null && recycler.childCount > 0
+    if (!hasMapContent && attempt < 6) {
+        LogRepository.add("⏳ Ждём прогрузку содержимого карты (${attempt + 1}/6)...")
         handler.postDelayed({ dumpAfterMapClick(attempt + 1) }, 700L)
         return
     }
 
-    LogRepository.add("✅ Контент под вкладками прогрузился (или таймаут). Снимаю дамп.")
-    dumpFullTree("Samsung Health — ПОСЛЕ клика по «Карта/график»")
+    LogRepository.add("✅ Карта прогрузилась. Снимаю дамп и сохраняю.")
+    dumpFullTree("Samsung Health — карта прогружена")
     handler.postDelayed({ tapSaveButton() }, 1000L)
 }
-   
-    // 🔧 NEW: нажимаем «Сохранить» на панели снизу
-    private fun tapSaveButton() {
-        if (!isRunning) return
-        val roots = getAllWindowRoots()
-        for (r in roots) {
-            if (r.packageName?.toString() != "com.sec.android.app.shealth") continue
-            val saveBtn = findNodeByText(r, "Сохранить", exact = false)
-                ?: findNodeByDesc(r, "Сохранить")
-            if (saveBtn != null) {
-                val rect = Rect()
-                saveBtn.getBoundsInScreen(rect)
-                tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
-                LogRepository.add("💾 Тап по «Сохранить» (x=${rect.centerX()}, y=${rect.centerY()})")
-                handler.postDelayed({ startSimplaEntry() }, 2500L)
-                return
-            }
-            // Резерв — по координатам из скриншота (низ экрана, примерно по центру)
-            val cancelBtn = findNodeByText(r, "Отмена", exact = false)
-            if (cancelBtn != null) {
-                val rect = Rect()
-                cancelBtn.getBoundsInScreen(rect)
-                val x = rect.centerX() + (rect.width() * 1.5f) // правее «Отмены» — примерно «Сохранить»
-                tapAt(x, rect.centerY().toFloat())
-                LogRepository.add("💾 Резервный тап «Сохранить» (x=${x.toInt()}, y=${rect.centerY()})")
-                handler.postDelayed({ startSimplaEntry() }, 2500L)
-                return
-            }
+
+private fun tapSaveButton() {
+    if (!isRunning) return
+    val roots = getAllWindowRoots()
+    for (r in roots) {
+        if (r.packageName?.toString() != "com.sec.android.app.shealth") continue
+        // 🔧 «Соxранить» — с латинской X! Ищем оба варианта
+        val saveBtn = findNodeByText(r, "Сохранить", exact = false)
+            ?: findNodeByText(r, "Соxранить", exact = false)
+            ?: findNodeByDesc(r, "Сохранить")
+        if (saveBtn != null) {
+            val rect = Rect()
+            saveBtn.getBoundsInScreen(rect)
+            LogRepository.add("💾 Найдена «${saveBtn.text}», кликаем по координатам (x=${rect.centerX()}, y=${rect.centerY()})")
+            tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
+            handler.postDelayed({ startSimplaEntry() }, 2500L)
+            return
         }
-        // Последний резерв — по координатам (низ экрана, центр)
-        val dm = resources.displayMetrics
-        val x = dm.widthPixels * 0.45f
-        val y = dm.heightPixels * 0.90f
-        tapAt(x, y)
-        LogRepository.add("💾 Резервный тап «Сохранить» по координатам (x=${x.toInt()}, y=${y.toInt()})")
-        handler.postDelayed({ startSimplaEntry() }, 2500L)
     }
+    // Резерв — координаты из дампа: bounds=[351,2053][632,2154]
+    val dm = resources.displayMetrics
+    val x = dm.widthPixels * 0.455f
+    val y = 2103f
+    LogRepository.add("💾 Резервный тап «Сохранить» (x=${x.toInt()}, y=${y.toInt()})")
+    tapAt(x, y)
+    handler.postDelayed({ startSimplaEntry() }, 2500L)
+}
 
     // ==================== ЭТАП 2: SIMPLA (СОЗДАНИЕ ЗАПИСИ) ====================
     private fun startSimplaEntry() {
