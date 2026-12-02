@@ -1208,8 +1208,8 @@ private fun tapSaveButton() {
     }
 }
 
-    private fun collectCardTextAroundButton(btn: AccessibilityNodeInfo): String {
-    // Находим контейнер карточки - это родитель, который содержит btnMore и имеет разумные размеры
+private fun collectCardTextAroundButton(btn: AccessibilityNodeInfo): String {
+    // Ищем контейнер карточки - родитель, который содержит btnMore и имеет разумные размеры
     var cardRoot: AccessibilityNodeInfo? = btn.parent
     var depth = 0
     val dm = resources.displayMetrics
@@ -1247,7 +1247,6 @@ private fun tapSaveButton() {
     }
     return texts.joinToString(" | ")
 }
-
     private fun clickEditInPopupMenu(attempt: Int) {
         if (!isRunning) return
         val allRoots = getAllWindowRoots()
