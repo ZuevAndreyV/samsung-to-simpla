@@ -314,62 +314,71 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun openWorkoutsCard() {
+       private fun openWorkoutsCard() {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ openWorkoutsCard() })
+
+        // 1. Проверяем, есть ли уже список тренировок на экране (новый интерфейс)
+        val alreadyInList = findAllNodesById(root, "com.sec.android.app.shealth:id/workout_total_view").isNotEmpty()
+        if (alreadyInList) {
+            LogRepository.add("📋 Список тренировок уже открыт, начинаю поиск за СЕГОДНЯ.")
+            handler.postDelayed({ scanTodaysWorkouts(0) }, 800)
+            return
+        }
+
+        // 2. Если списка нет, пробуем нажать на карточку "Тренировки" (для старых версий)
         val card = findNodeByText(root, "Тренировки на этой неделе", exact = false)
             ?: findNodeByText(root, "Тренировки", exact = false)
+
         if (card != null) {
             clickNodeOrParent(card)
             LogRepository.add("📋 Открыт список тренировок")
-            waitForScreenReady(
-                stepName = "Список тренировок",
-                maxAttempts = 8,
-                delayMs = 700L,
-                predicate = { r ->
-                    findNodeByText(r, "Недели", exact = true) != null ||
-                        findAllNodesById(r, "com.sec.android.app.shealth:id/workout_total_view").isNotEmpty()
-                },
-                onReady = { switchToWeeksTabAndScan(0) },
-                onTimeout = { switchToWeeksTabAndScan(0) }
-            )
+            handler.postDelayed({ scanTodaysWorkouts(0) }, 1400)
         } else {
             swipeVertical(0.5f, 0.75f, 0.35f)
             retry({ openWorkoutsCard() })
         }
     }
 
-    private fun switchToWeeksTabAndScan(scrollAttempts: Int) {
+      private fun scanTodaysWorkouts(scrollAttempts: Int) {
         if (!isRunning) return
-        val root = rootInActiveWindow ?: return retry({ switchToWeeksTabAndScan(scrollAttempts) })
-        val weeksTab = findNodeByText(root, "Недели", exact = true)
-        if (weeksTab != null && !weeksTab.isSelected) {
-            clickNodeOrParent(weeksTab)
-            LogRepository.add("📅 Переключено на вкладку «Недели»")
-            handler.postDelayed({ switchToWeeksTabAndScan(0) }, 1400)
-            return
-        }
+        val root = rootInActiveWindow ?: return retry({ scanTodaysWorkouts(scrollAttempts) })
+
+        // Ищем элементы тренировок в текущем списке (вкладку "Недели" НЕ переключаем)
         val items = findAllNodesById(root, "com.sec.android.app.shealth:id/workout_total_view")
+        
+        val today = Calendar.getInstance()
         var foundUnSynced: Pair<AccessibilityNodeInfo, WorkoutData>? = null
-        var reachedOlderThanPeriod = false
+
         for (item in items) {
             val desc = item.contentDescription?.toString() ?: continue
             val parsed = parseSamsungWorkoutDescription(desc) ?: continue
-            if (!isWithinPeriod(parsed, scanDaysPeriod)) {
-                reachedOlderThanPeriod = true
-                continue
+
+            // Строгая проверка: тренировка должна быть ИМЕННО СЕГОДНЯ
+            val isToday = (parsed.dayOfMonth == today.get(Calendar.DAY_OF_MONTH) &&
+                           parsed.monthIndex == today.get(Calendar.MONTH) &&
+                           parsed.year == today.get(Calendar.YEAR))
+
+            if (!isToday) {
+                // Если наткнулись на вчерашнюю или более старую тренировку, значит на сегодня новых нет
+                LogRepository.add("✅ Дошли до тренировок за прошлые дни. На СЕГОДНЯ новых записей нет.")
+                isRunning = false
+                returnToWorkoutSync()
+                return
             }
+
             if (!SyncedWorkoutsStore.isSynced(this, parsed.id)) {
                 foundUnSynced = Pair(item, parsed)
                 break
             }
         }
+
         if (foundUnSynced != null) {
             val (node, workout) = foundUnSynced
             currentWorkout = workout
             LogRepository.add(
-                "🏃 Найдена новая тренировка: ${workout.type}, ${workout.distanceKm} км, " +
-                    "${workout.dateText} ${workout.startTime}, длит. ${formatDuration(workout.hours, workout.minutes, workout.seconds)}"
+                "🏃 Найдена новая тренировка за СЕГОДНЯ: ${workout.type}, ${workout.distanceKm} км, " +
+                "${workout.startTime}, длит. ${formatDuration(workout.hours, workout.minutes, workout.seconds)}"
             )
             clickNodeOrParent(node)
             waitForScreenReady(
@@ -380,24 +389,23 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
                     findNodeById(r, "com.sec.android.app.shealth:id/exercise_workout_result_share_button") != null ||
                         findNodeByDesc(r, "Поделиться") != null
                 },
-                onReady = {
-                    handler.postDelayed({ clickSamsungShareButton(0) }, 900)
-                },
+                onReady = { handler.postDelayed({ clickSamsungShareButton(0) }, 900) },
                 onTimeout = { clickSamsungShareButton(0) }
             )
             return
         }
-        if (reachedOlderThanPeriod || scrollAttempts >= 8) {
-            LogRepository.add("✅ Все тренировки за последние $scanDaysPeriod дн. уже перенесены!")
+
+        // Если не нашли, можно попробовать один раз прокрутить вниз на всякий случай
+        if (scrollAttempts < 2) {
+            LogRepository.add("🔽 Проверяю список ещё раз (прокрутка ${scrollAttempts + 1}/2)...")
+            swipeVertical(0.5f, 0.78f, 0.28f)
+            handler.postDelayed({ scanTodaysWorkouts(scrollAttempts + 1) }, 1400)
+        } else {
+            LogRepository.add("✅ Все тренировки за СЕГОДНЯ уже перенесены!")
             isRunning = false
             returnToWorkoutSync()
-            return
         }
-        LogRepository.add("🔽 Листаю список тренировок вниз (попытка ${scrollAttempts + 1})...")
-        swipeVertical(0.5f, 0.78f, 0.28f)
-        handler.postDelayed({ switchToWeeksTabAndScan(scrollAttempts + 1) }, 1400)
     }
-
     private fun clickSamsungShareButton(attempt: Int) {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ clickSamsungShareButton(attempt) })
