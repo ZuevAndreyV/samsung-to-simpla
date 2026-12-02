@@ -716,35 +716,66 @@ private fun tapSaveButton() {
         }
     }
 
-    private fun selectDayInSimplaCalendar(monthBackAttempts: Int) {
+       private fun selectDayInSimplaCalendar(monthBackAttempts: Int) {
         if (!isRunning) return
         val workout = currentWorkout ?: return
         val root = rootInActiveWindow ?: return retry({ selectDayInSimplaCalendar(monthBackAttempts) })
+        
         val today = Calendar.getInstance()
         val targetCal = Calendar.getInstance().apply {
             set(workout.year, workout.monthIndex, workout.dayOfMonth)
         }
+        
+        // Точный расчет разницы в месяцах (работает даже при переходе через год)
         val monthDiff = (today.get(Calendar.YEAR) - targetCal.get(Calendar.YEAR)) * 12 +
             (today.get(Calendar.MONTH) - targetCal.get(Calendar.MONTH))
+            
+        LogRepository.add("📅 Цель в календаре: ${workout.dayOfMonth}.${workout.monthIndex + 1}.${workout.year}. Разница месяцев: $monthDiff")
+
+        // Листаем календарь назад, если нужно
         if (monthDiff > monthBackAttempts && monthBackAttempts < 3) {
-            val prevBtn = findNodeById(root, "android:id/prev")
+            val prevBtn = findNodeById(root, "android:id/prev") 
+                ?: findNodeByDesc(root, "Предыдущий месяц") 
+                ?: findNodeByText(root, "<", exact = true)
+                
             if (prevBtn != null) {
                 clickNodeOrParent(prevBtn)
-                LogRepository.add("◀️ Листаю месяц назад в календаре")
+                LogRepository.add("◀️ Листаю месяц назад в календаре (попытка ${monthBackAttempts + 1})")
                 handler.postDelayed({ selectDayInSimplaCalendar(monthBackAttempts + 1) }, 900)
                 return
+            } else {
+                LogRepository.add("⚠️ Кнопка 'Пред. месяц' не найдена, пробую искать день как есть")
             }
         }
-        val dayNode = findNodeByText(root, workout.dayOfMonth.toString(), exact = true)
-        if (dayNode != null) {
-            clickNodeOrParent(dayNode)
+
+        // Ищем все узлы с текстом нужного дня
+        val dayNodes = findAllNodesByText(root, workout.dayOfMonth.toString(), exact = true)
+        
+        // Умный выбор: предпочитаем кликабельные TextView (это активные дни в сетке), 
+        // чтобы не нажать на заголовок года или серый день прошлого месяца
+        val targetDayNode = dayNodes.firstOrNull { node ->
+            val cls = node.className?.toString() ?: ""
+            node.isClickable && cls.contains("TextView", ignoreCase = true)
+        } ?: dayNodes.firstOrNull { node ->
+            val cls = node.className?.toString() ?: ""
+            cls.contains("TextView", ignoreCase = true) && (node.text?.length ?: 0) <= 3
+        } ?: dayNodes.firstOrNull()
+
+        if (targetDayNode != null) {
+            clickNodeOrParent(targetDayNode)
+            LogRepository.add("✅ Нажат день календаря: ${workout.dayOfMonth}")
             handler.postDelayed({
-                val okBtn = rootInActiveWindow?.let { findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true) }
-                if (okBtn != null) clickNodeOrParent(okBtn)
-                LogRepository.add("✅ Выбрана дата: ${workout.dayOfMonth}")
+                val okBtn = rootInActiveWindow?.let { 
+                    findNodeByText(it, "OK", exact = true) ?: findNodeByText(it, "ОК", exact = true) 
+                }
+                if (okBtn != null) {
+                    clickNodeOrParent(okBtn)
+                    LogRepository.add("✅ Нажато ОК в календаре")
+                }
                 handler.postDelayed({ openSimplaTimePicker() }, 1000)
             }, 700)
         } else {
+            LogRepository.add("⚠️ День ${workout.dayOfMonth} не найден в календаре. Закрываю календарь.")
             val okBtn = findNodeByText(root, "OK", exact = true) ?: findNodeByText(root, "ОК", exact = true)
             if (okBtn != null) clickNodeOrParent(okBtn)
             handler.postDelayed({ openSimplaTimePicker() }, 1000)
@@ -1482,7 +1513,7 @@ private fun tapSaveButton() {
         return Triple(h, m, s)
     }
 
-    private fun parseRussianDateFromSamsung(desc: String): ParsedDate {
+        private fun parseRussianDateFromSamsung(desc: String): ParsedDate {
         val cal = Calendar.getInstance()
 
         if (desc.contains("Сегодня", ignoreCase = true)) {
@@ -1499,22 +1530,33 @@ private fun tapSaveButton() {
             "авг" to 7, "сен" to 8, "окт" to 9, "ноя" to 10, "дек" to 11
         )
 
-        val dateRegex = Regex(
-            """(\d{1,2})\s+(янв|фев|мар|апр|мая|май|июн|июл|авг|сен|окт|ноя|дек)[а-я]*""",
-            RegexOption.IGNORE_CASE
-        )
+        // Улучшенный регекс: теперь захватывает день, месяц и ОПЦИОНАЛЬНО год (например, "15 дек 2025")
+        val dateRegex = Regex("""(\d{1,2})\s+(янв|фев|мар|апр|мая|май|июн|июл|авг|сен|окт|ноя|дек)[а-я]*\s*(\d{4})?""", RegexOption.IGNORE_CASE)
         val match = dateRegex.find(desc)
+        
         if (match != null) {
             val day = match.groupValues[1].toIntOrNull() ?: cal.get(Calendar.DAY_OF_MONTH)
             val mKey = match.groupValues[2].lowercase(Locale.forLanguageTag("ru"))
             val monthIdx = months[mKey] ?: cal.get(Calendar.MONTH)
-            var year = cal.get(Calendar.YEAR)
-            if (monthIdx > cal.get(Calendar.MONTH) + 1) {
-                year -= 1
+            
+            val yearStr = match.groupValues[3]
+            var year = if (yearStr != null && yearStr.isNotEmpty()) {
+                // Если год указан явно, берем его
+                yearStr.toIntOrNull() ?: cal.get(Calendar.YEAR)
+            } else {
+                // Иначе вычисляем: если месяц в тексте сильно опережает текущий (сейчас янв, а в тексте дек), значит это прошлый год
+                var y = cal.get(Calendar.YEAR)
+                if (monthIdx > cal.get(Calendar.MONTH) + 1) {
+                    y -= 1
+                }
+                y
             }
+            
+            LogRepository.add("📅 Распознана дата из Samsung Health: $day.${monthIdx + 1}.$year (из строки: '${match.value}')")
             return ParsedDate(day, monthIdx, year, match.value)
         }
 
+        LogRepository.add("⚠️ Не удалось распознать дату в строке: '$desc', использую текущую")
         return ParsedDate(cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH), cal.get(Calendar.YEAR), "Сегодня")
     }
 
