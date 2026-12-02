@@ -435,7 +435,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             LogRepository.add("✅ ProgressBar исчез, экран экспорта прогрузился (попытка $attempt)")
             handler.postDelayed({
                 // 🔧 Дамп реального экрана экспорта
-                dumpFullTree("Samsung Health — экран экспорта (ПРОГРУЖЕН)")
+                // dumpFullTree("Samsung Health — экран экспорта (ПРОГРУЖЕН)")
                 // Ищем «Карта/график»
                 trySelectMapTab(0)
             }, 500L)
@@ -449,7 +449,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             handler.postDelayed({ waitForProgressBarGone(attempt + 1) }, 500L)
         } else {
             LogRepository.add("⚠️ ProgressBar не исчез за 20 сек. Пробую искать «Карта/график» как есть.")
-            dumpFullTree("Samsung Health — экран экспорта (ТАЙМАУТ ProgressBar)")
+            // dumpFullTree("Samsung Health — экран экспорта (ТАЙМАУТ ProgressBar)")
             trySelectMapTab(0)
         }
     }
@@ -563,7 +563,7 @@ private fun dumpAfterMapClick(attempt: Int) {
     }
 
     LogRepository.add("✅ Карта прогрузилась. Снимаю дамп и сохраняю.")
-    dumpFullTree("Samsung Health — карта прогружена")
+    // dumpFullTree("Samsung Health — карта прогружена")
     handler.postDelayed({ tapSaveButton() }, 1000L)
 }
 
