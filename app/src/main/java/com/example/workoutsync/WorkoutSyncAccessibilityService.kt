@@ -1091,7 +1091,7 @@ private fun tapSaveButton() {
         }
     }
 
-    p    private fun saveSimplaInitialCard(attempt: Int = 0) {
+        private fun saveSimplaInitialCard(attempt: Int = 0) {
         if (!isRunning) return
         val root = rootInActiveWindow
         if (root == null) {
