@@ -1150,47 +1150,55 @@ private fun tapSaveButton() {
     }
 
     private fun findExactCardAndOpenMenu(scrollAttempts: Int) {
-        if (!isRunning) return
-        val workout = currentWorkout ?: return
-        val root = rootInActiveWindow ?: return retry({ findExactCardAndOpenMenu(scrollAttempts) })
+    if (!isRunning) return
+    val workout = currentWorkout ?: return
+    val root = rootInActiveWindow ?: return retry({ findExactCardAndOpenMenu(scrollAttempts) })
 
-        val distLabels = buildExpectedDistanceLabels(workout.distanceKm)
-        val durLabel = formatDuration(workout.hours, workout.minutes, workout.seconds)
+    val distLabels = buildExpectedDistanceLabels(workout.distanceKm)
+    val durLabel = formatDuration(workout.hours, workout.minutes, workout.seconds)
 
-        val moreButtons = findAllNodesById(root, "com.simplerun.app:id/btnMore")
-            .sortedBy { btn ->
-                val r = Rect()
-                btn.getBoundsInScreen(r)
-                r.top
-            }
+    LogRepository.add("🔍 Ищу карточку с дистанцией: ${distLabels.joinToString(", ")} и длительностью: $durLabel")
 
-        for (btn in moreButtons) {
-            val joined = collectCardTextAroundButton(btn)
-            val hasDistance = distLabels.any { lbl -> joined.contains(lbl, ignoreCase = true) }
-            val hasDuration = joined.contains(durLabel)
-
-            if (hasDistance && hasDuration) {
-                LogRepository.add("🎯 Найдена карточка по дистанции (${distLabels.first()}) и длительности ($durLabel)")
-                clickNodeOrParent(btn)
-                handler.postDelayed({ clickEditInPopupMenu(0) }, 900)
-                return
-            }
+    val moreButtons = findAllNodesById(root, "com.simplerun.app:id/btnMore")
+        .sortedBy { btn ->
+            val r = Rect()
+            btn.getBoundsInScreen(r)
+            r.top
         }
 
-        if (scrollAttempts < 4) {
-            LogRepository.add("🔽 Ищу карточку (${distLabels.first()}, $durLabel) — прокрутка ${scrollAttempts + 1}/4...")
-            val scrollable = findVerticalScrollableNode(root)
-            if (scrollable != null) {
-                scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            } else {
-                swipeVertical(0.5f, 0.78f, 0.35f)
-            }
-            handler.postDelayed({ findExactCardAndOpenMenu(scrollAttempts + 1) }, 1100)
-        } else {
-            LogRepository.add("❌ Не найдена карточка с дистанцией ${distLabels.first()} и длительностью $durLabel")
-            isRunning = false
+    LogRepository.add("📊 Найдено кнопок меню в ленте: ${moreButtons.size}")
+
+    for ((index, btn) in moreButtons.withIndex()) {
+        val joined = collectCardTextAroundButton(btn)
+        LogRepository.add("📋 Карточка #${index + 1}: $joined")
+        
+        val hasDistance = distLabels.any { lbl -> joined.contains(lbl, ignoreCase = true) }
+        val hasDuration = joined.contains(durLabel)
+
+        LogRepository.add("   → дистанция: $hasDistance, длительность: $hasDuration")
+
+        if (hasDistance && hasDuration) {
+            LogRepository.add("🎯 Найдена карточка по дистанции (${distLabels.first()}) и длительности ($durLabel)")
+            clickNodeOrParent(btn)
+            handler.postDelayed({ clickEditInPopupMenu(0) }, 900)
+            return
         }
     }
+
+    if (scrollAttempts < 4) {
+        LogRepository.add("🔽 Ищу карточку (${distLabels.first()}, $durLabel) — прокрутка ${scrollAttempts + 1}/4...")
+        val scrollable = findVerticalScrollableNode(root)
+        if (scrollable != null) {
+            scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        } else {
+            swipeVertical(0.5f, 0.78f, 0.35f)
+        }
+        handler.postDelayed({ findExactCardAndOpenMenu(scrollAttempts + 1) }, 1100)
+    } else {
+        LogRepository.add("❌ Не найдена карточка с дистанцией ${distLabels.first()} и длительностью $durLabel")
+        isRunning = false
+    }
+}
 
     private fun collectCardTextAroundButton(btn: AccessibilityNodeInfo): String {
         var cardRoot: AccessibilityNodeInfo? = btn.parent
