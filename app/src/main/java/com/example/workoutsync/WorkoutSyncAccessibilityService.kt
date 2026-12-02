@@ -1091,14 +1091,29 @@ private fun tapSaveButton() {
         }
     }
 
-    private fun saveSimplaInitialCard() {
+    p    private fun saveSimplaInitialCard(attempt: Int = 0) {
         if (!isRunning) return
-        val root = rootInActiveWindow ?: return retry({ saveSimplaInitialCard() })
+        val root = rootInActiveWindow
+        if (root == null) {
+            if (attempt < 8) {
+                handler.postDelayed({ saveSimplaInitialCard(attempt + 1) }, 700)
+            } else {
+                LogRepository.add("❌ Simpla не отвечает, не могу сохранить карточку")
+                isRunning = false
+            }
+            return
+        }
+
+        // Ищем кнопку по ID или по разным вариантам текста
         val saveBtn = findNodeById(root, "com.simplerun.app:id/save")
             ?: findNodeByText(root, "СОХРАНИТЬ", exact = false)
-        if (saveBtn != null) {
+            ?: findNodeByText(root, "Сохранить", exact = false)
+            ?: findNodeByText(root, "Готово", exact = false)
+            ?: findNodeByText(root, "ГОТОВО", exact = false)
+
+        if (saveBtn != null && saveBtn.isEnabled) {
             clickNodeOrParent(saveBtn)
-            LogRepository.add("💾 Карточка тренировки сохранена в ленте")
+            LogRepository.add("💾 Карточка тренировки сохранена в ленте (кнопка: «${saveBtn.text ?: "по ID"}»)")
             waitForScreenReady(
                 stepName = "Лента тренировок Simpla",
                 maxAttempts = 10,
@@ -1110,8 +1125,16 @@ private fun tapSaveButton() {
                 onReady = { selectWorkoutDayInSimplaFeed() },
                 onTimeout = { selectWorkoutDayInSimplaFeed() }
             )
+            return
+        }
+
+        if (attempt < 8) {
+            if (attempt == 0) {
+                LogRepository.add("⏳ Кнопка сохранения ещё не появилась, жду... (попытка ${attempt + 1}/8)")
+            }
+            handler.postDelayed({ saveSimplaInitialCard(attempt + 1) }, 700)
         } else {
-            LogRepository.add("❌ Не найдена кнопка СОХРАНИТЬ")
+            LogRepository.add("❌ Не найдена кнопка «СОХРАНИТЬ» после 8 попыток. Включите инспектор и пришлите лог.")
             isRunning = false
         }
     }
