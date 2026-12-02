@@ -97,6 +97,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         LogRepository.add("🚀 Старт переноса за последние $scanDaysPeriod дн.")
         runNextCycle()
     }
+
     fun stopSync() {
         isRunning = false
         handler.removeCallbacksAndMessages(null)
@@ -200,6 +201,52 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
         check(0)
     }
+
+    // ==================== 🔧 DUMP: полный дамп дерева ====================
+    private fun dumpFullTree(label: String) {
+        LogRepository.add("════════ ДАМП ДЕРЕВА: $label ════════")
+        val roots = getAllWindowRoots()
+        if (roots.isEmpty()) {
+            LogRepository.add("⚠️ ДАМП: окна не найдены")
+            LogRepository.add("════════ КОНЕЦ ДАМПА: $label ════════")
+            return
+        }
+
+        for ((windowIndex, root) in roots.withIndex()) {
+            val pkg = root.packageName?.toString() ?: "?"
+            LogRepository.add("── ОКНО #$windowIndex: pkg=$pkg ──")
+
+            fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+                if (node == null || depth > 25) return
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val indent = "  ".repeat(depth)
+                val attrs = buildString {
+                    append("cls=")
+                    append(node.className?.toString()?.substringAfterLast('.') ?: "?")
+                    node.viewIdResourceName?.let { append(" | id=$it") }
+                    node.text?.let { if (it.isNotEmpty()) append(" | text='$it'") }
+                    node.contentDescription?.let { if (it.isNotEmpty()) append(" | desc='$it'") }
+                    append(" | bounds=[${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
+                    append(" | clickable=${node.isClickable}")
+                    append(" | enabled=${node.isEnabled}")
+                    append(" | selected=${node.isSelected}")
+                    append(" | focusable=${node.isFocusable}")
+                    append(" | scrollable=${node.isScrollable}")
+                    append(" | children=${node.childCount}")
+                }
+                LogRepository.add("$indent$attrs")
+
+                for (i in 0 until node.childCount) {
+                    walk(node.getChild(i), depth + 1)
+                }
+            }
+
+            walk(root, 0)
+        }
+        LogRepository.add("════════ КОНЕЦ ДАМПА: $label ════════")
+    }
+
     // ==================== ЭТАП 1: SAMSUNG HEALTH ====================
     private fun openSamsungActivityTab(attempt: Int) {
         if (!isRunning) return
@@ -291,6 +338,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             retry({ openWorkoutsCard() })
         }
     }
+
     private fun switchToWeeksTabAndScan(scrollAttempts: Int) {
         if (!isRunning) return
         val root = rootInActiveWindow ?: return retry({ switchToWeeksTabAndScan(scrollAttempts) })
@@ -370,48 +418,49 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     // ==================== ЭТАП 1.2: ЭКСПОРТ КАРТЫ SAMSUNG HEALTH ====================
     private fun waitForExportScreenAndSelectMapTab(attempt: Int) {
         if (!isRunning) return
+
+        // 🔧 DUMP: автоматический дамп на первой и третьей попытке
+        if (attempt == 0) {
+            dumpFullTree("Samsung Health — экран экспорта (первая попытка)")
+        }
+        if (attempt == 3) {
+            dumpFullTree("Samsung Health — экран экспорта (прогруженный, ~2 сек)")
+        }
+        if (attempt == 8) {
+            dumpFullTree("Samsung Health — экран экспорта (~6 сек)")
+        }
+
         val roots = getAllWindowRoots()
         var mapTabNode: AccessibilityNodeInfo? = null
         var hasExportControls = false
 
         for (r in roots) {
-            // 1. Сначала ищем по тексту (на случай, если он вдруг есть)
             val tab = findNodeByText(r, "Карта/график", exact = false)
                 ?: findNodeByText(r, "Карта", exact = false)
                 ?: findNodeByText(r, "График", exact = false)
-            
             if (tab != null) {
                 mapTabNode = tab
                 hasExportControls = true
                 break
             }
-
-            // 2. Если текста нет, ищем элемент по точным координатам из вашего лога
             if (mapTabNode == null) {
                 val allNodes = mutableListOf<AccessibilityNodeInfo>()
                 collectAllNodes(r, allNodes)
                 val dm = resources.displayMetrics
-                
                 mapTabNode = allNodes.firstOrNull { node ->
                     val rect = Rect()
                     node.getBoundsInScreen(rect)
-                    // Проверяем, что элемент находится в правой половине и по вертикали в середине 
-                    // (как в вашем логе: 542-1078 по X, 1319-1477 по Y)
-                    val isRightMiddle = rect.left >= dm.widthPixels * 0.45f && 
-                                        rect.right >= dm.widthPixels * 0.95f &&
-                                        rect.top > dm.heightPixels * 0.50f && 
-                                        rect.bottom < dm.heightPixels * 0.70f
-                    
+                    val isRightMiddle = rect.left >= dm.widthPixels * 0.45f &&
+                        rect.right >= dm.widthPixels * 0.95f &&
+                        rect.top > dm.heightPixels * 0.50f &&
+                        rect.bottom < dm.heightPixels * 0.70f
                     val isLayout = node.className?.toString()?.contains("Layout", ignoreCase = true) == true
                     isRightMiddle && isLayout
                 }
-                
                 if (mapTabNode != null) {
                     hasExportControls = true
                 }
             }
-
-            // 3. Проверяем, что мы вообще на экране экспорта
             if (findNodeByText(r, "Отмена", exact = true) != null ||
                 findNodeByText(r, "Сохранить", exact = false) != null ||
                 findNodeById(r, "com.sec.android.app.shealth:id/extended_share_tab") != null
@@ -429,11 +478,10 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 4. Если вообще ничего не нашли, бьём точно в центр той области, которую вы указали
         if (hasExportControls && attempt >= 2) {
             val dm = resources.displayMetrics
-            val tapX = dm.widthPixels * 0.75f  // Середина правой половины (810 на экране 1080)
-            val tapY = dm.heightPixels * 0.60f // Середина по высоте (1404 на экране 2340)
+            val tapX = dm.widthPixels * 0.75f
+            val tapY = dm.heightPixels * 0.60f
             LogRepository.add("🗺️ Элемент не найден. Пробую нажать по точным координатам из лога (x=${tapX.toInt()}, y=${tapY.toInt()})")
             tapAt(tapX, tapY)
             waitForMapPreviewLoaded(0)
@@ -460,7 +508,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             if (saveBtn != null && saveBtn.isEnabled) {
                 saveEnabled = true
             }
-
             val allNodes = mutableListOf<AccessibilityNodeInfo>()
             collectAllNodes(r, allNodes)
             val hasLargePreview = allNodes.any { n ->
@@ -476,8 +523,6 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Убрали строгую проверку tabSelected, так как у вкладки нет текста. 
-        // Ориентируемся на наличие большого превью и доступность кнопки "Сохранить".
         if (previewReady && (saveEnabled || attempt >= 2)) {
             LogRepository.add("✅ Превью карты прогружено (превью: $previewReady, сохранение: $saveEnabled)")
             handler.postDelayed({ saveSamsungShareImage() }, 900L)
@@ -528,6 +573,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         }
         handler.postDelayed({ startSimplaEntry() }, 2500L)
     }
+
     // ==================== ЭТАП 2: SIMPLA (СОЗДАНИЕ ЗАПИСИ) ====================
     private fun startSimplaEntry() {
         if (!isRunning) return
@@ -625,6 +671,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
             isRunning = false
         }
     }
+
     private fun checkAndSetSimplaDate() {
         if (!isRunning) return
         val workout = currentWorkout ?: return
@@ -1358,7 +1405,7 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
     }
 
     // ==================== ПАРСИНГ И ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ====================
-       private fun parseSamsungWorkoutDescription(desc: String): WorkoutData? {
+    private fun parseSamsungWorkoutDescription(desc: String): WorkoutData? {
         val distRegex = Regex("""(\d+[.,]\d+)\s*км""", RegexOption.IGNORE_CASE)
         val distMatch = distRegex.find(desc) ?: return null
         val distanceKm = distMatch.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
@@ -1618,8 +1665,8 @@ class WorkoutSyncAccessibilityService : AccessibilityService() {
         handler.postDelayed(block, 800)
     }
 
-    companion object {
-        private var instance: WorkoutSyncAccessibilityService? = null
-        fun getInstance(): WorkoutSyncAccessibilityService? = instance
-    }
+   companion object {
+    private var instance: WorkoutSyncAccessibilityService? = null
+    fun getInstance(): WorkoutSyncAccessibilityService? = instance
+}
 }
