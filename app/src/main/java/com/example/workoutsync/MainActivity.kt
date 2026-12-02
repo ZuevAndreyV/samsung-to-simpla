@@ -10,7 +10,6 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.view.View
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -19,7 +18,6 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private lateinit var statusText: TextView
-    private lateinit var includeYesterdayCheckbox: CheckBox
     private lateinit var logTextView: TextView
     private lateinit var logScrollView: ScrollView
     private lateinit var inspectorSwitch: Switch
@@ -36,13 +34,9 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
 
         statusText = findViewById(R.id.statusText)
-        includeYesterdayCheckbox = findViewById(R.id.includeYesterdayCheckbox)
         logTextView = findViewById(R.id.logTextView)
         logScrollView = findViewById(R.id.logScrollView)
         inspectorSwitch = findViewById(R.id.inspectorSwitch)
-
-        // По умолчанию галочка "Вчера" всегда снята
-        includeYesterdayCheckbox.isChecked = false
 
         inspectorSwitch.isChecked = LogRepository.inspectorMode
         inspectorSwitch.setOnCheckedChangeListener { _, isChecked ->
@@ -61,12 +55,12 @@ class MainActivity : Activity() {
                 return@setOnClickListener
             }
 
-            val days = if (includeYesterdayCheckbox.isChecked) 2 else 1
+            // Жестко задаем 1 день
+            val days = 1
             val prefs = getSharedPreferences("workout_sync_prefs", Context.MODE_PRIVATE)
             prefs.edit().putInt("sync_days_period", days).apply()
 
-            val modeLabel = if (days == 2) "сегодня + вчера" else "только за сегодня"
-            LogRepository.add("=== ЗАПУСК ПЕРЕНОСА ($modeLabel) ===")
+            LogRepository.add("=== ЗАПУСК ПЕРЕНОСА ===")
 
             val service = WorkoutSyncAccessibilityService.getInstance()
             if (service != null) {
@@ -98,7 +92,7 @@ class MainActivity : Activity() {
                 putExtra(Intent.EXTRA_SUBJECT, "WorkoutSync Log")
                 putExtra(Intent.EXTRA_TEXT, LogRepository.getAll())
             }
-            startActivity(Intent.createChooser(sendIntent, "Отправить лог"))
+            startActivity(Intent.createChooser(sendIntent, "SEND"))
         }
 
         findViewById<Button>(R.id.clearLogButton).setOnClickListener {
