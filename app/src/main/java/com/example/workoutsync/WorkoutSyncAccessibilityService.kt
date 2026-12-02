@@ -1180,96 +1180,89 @@ private fun tapSaveButton() {
         return labels
     }
 
-    private fun findExactCardAndOpenMenu(scrollAttempts: Int) {
-    if (!isRunning) return
-    val workout = currentWorkout ?: return
-    val root = rootInActiveWindow ?: return retry({ findExactCardAndOpenMenu(scrollAttempts) })
+       private fun findExactCardAndOpenMenu(scrollAttempts: Int) {
+        if (!isRunning) return
+        val workout = currentWorkout ?: return
+        val root = rootInActiveWindow ?: return retry({ findExactCardAndOpenMenu(scrollAttempts) })
 
-    val distLabels = buildExpectedDistanceLabels(workout.distanceKm)
-    val durLabel = formatDuration(workout.hours, workout.minutes, workout.seconds)
+        val distLabels = buildExpectedDistanceLabels(workout.distanceKm)
+        val durLabel = formatDuration(workout.hours, workout.minutes, workout.seconds)
 
-    LogRepository.add("🔍 Ищу карточку с дистанцией: ${distLabels.joinToString(", ")} и длительностью: $durLabel")
+        val moreButtons = findAllNodesById(root, "com.simplerun.app:id/btnMore")
+            .sortedBy { btn ->
+                val r = Rect()
+                btn.getBoundsInScreen(r)
+                r.top
+            }
 
-    val moreButtons = findAllNodesById(root, "com.simplerun.app:id/btnMore")
-        .sortedBy { btn ->
-            val r = Rect()
-            btn.getBoundsInScreen(r)
-            r.top
+        for ((index, btn) in moreButtons.withIndex()) {
+            // Передаём список всех кнопок, чтобы отсечь чужие карточки
+            val joined = collectCardTextAroundButton(btn, moreButtons)
+            val hasDistance = distLabels.any { lbl -> joined.contains(lbl, ignoreCase = true) }
+            val hasDuration = joined.contains(durLabel)
+
+            LogRepository.add("🔍 Карточка #${index + 1}: дистанция=$hasDistance, длительность=$hasDuration")
+            LogRepository.add("   📄 Текст: $joined")
+
+            if (hasDistance && hasDuration) {
+                LogRepository.add("🎯 Нажимаю «три точки» карточки #${index + 1} (${distLabels.first()}, $durLabel)")
+                clickNodeOrParent(btn)
+                handler.postDelayed({ clickEditInPopupMenu(0) }, 900)
+                return
+            }
         }
 
-    LogRepository.add("📊 Найдено кнопок меню в ленте: ${moreButtons.size}")
-
-    for ((index, btn) in moreButtons.withIndex()) {
-        val joined = collectCardTextAroundButton(btn)
-        LogRepository.add("📋 Карточка #${index + 1}: $joined")
-        
-        val hasDistance = distLabels.any { lbl -> joined.contains(lbl, ignoreCase = true) }
-        val hasDuration = joined.contains(durLabel)
-
-        LogRepository.add("   → дистанция: $hasDistance, длительность: $hasDuration")
-
-        if (hasDistance && hasDuration) {
-            LogRepository.add("🎯 Найдена карточка по дистанции (${distLabels.first()}) и длительности ($durLabel)")
-            clickNodeOrParent(btn)
-            handler.postDelayed({ clickEditInPopupMenu(0) }, 900)
-            return
-        }
-    }
-
-    if (scrollAttempts < 4) {
-        LogRepository.add("🔽 Ищу карточку (${distLabels.first()}, $durLabel) — прокрутка ${scrollAttempts + 1}/4...")
-        val scrollable = findVerticalScrollableNode(root)
-        if (scrollable != null) {
-            scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        if (scrollAttempts < 4) {
+            LogRepository.add("🔽 Ищу карточку (${distLabels.first()}, $durLabel) — прокрутка ${scrollAttempts + 1}/4...")
+            val scrollable = findVerticalScrollableNode(root)
+            if (scrollable != null) {
+                scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            } else {
+                swipeVertical(0.5f, 0.78f, 0.35f)
+            }
+            handler.postDelayed({ findExactCardAndOpenMenu(scrollAttempts + 1) }, 1100)
         } else {
-            swipeVertical(0.5f, 0.78f, 0.35f)
+            LogRepository.add("❌ Не найдена карточка с дистанцией ${distLabels.first()} и длительностью $durLabel")
+            isRunning = false
         }
-        handler.postDelayed({ findExactCardAndOpenMenu(scrollAttempts + 1) }, 1100)
-    } else {
-        LogRepository.add("❌ Не найдена карточка с дистанцией ${distLabels.first()} и длительностью $durLabel")
-        isRunning = false
     }
-}
 
-private fun collectCardTextAroundButton(btn: AccessibilityNodeInfo): String {
-    // Ищем контейнер карточки - родитель, который содержит btnMore и имеет разумные размеры
-    var cardRoot: AccessibilityNodeInfo? = btn.parent
-    var depth = 0
-    val dm = resources.displayMetrics
-    
-    // Поднимаемся по родителям, пока не найдём контейнер карточки
-    while (cardRoot != null && depth < 8) {
-        val rect = Rect()
-        cardRoot.getBoundsInScreen(rect)
-        
-        // Контейнер карточки должен быть примерно шириной экрана и высотой от 100 до 500
-        val isCardContainer = rect.width() > dm.widthPixels * 0.8 && 
-                              rect.height() in 100..500 &&
-                              cardRoot.className?.toString()?.let { 
-                                  it.contains("FrameLayout") || it.contains("LinearLayout") || it.contains("RelativeLayout")
-                              } == true
-        
-        if (isCardContainer) {
-            // Нашли контейнер карточки, собираем текст только из него
-            val texts = collectAllTexts(cardRoot)
-            return texts.joinToString(" | ")
-        }
-        
-        cardRoot = cardRoot.parent
-        depth++
+    private fun collectCardTextAroundButton(
+        btn: AccessibilityNodeInfo,
+        allMoreButtons: List<AccessibilityNodeInfo>
+    ): String {
+        val btnRect = Rect()
+        btn.getBoundsInScreen(btnRect)
+        val btnY = btnRect.centerY()
+
+        // Границы «своей» карточки = между соседними кнопками «три точки»
+        val ys = allMoreButtons.map {
+            val r = Rect()
+            it.getBoundsInScreen(r)
+            r.centerY()
+        }.sorted()
+        val idx = ys.indexOfFirst { it >= btnY }
+        val topY = if (idx > 0) ys[idx - 1] else 0
+        val bottomY = if (idx >= 0 && idx < ys.size - 1) ys[idx + 1] else Int.MAX_VALUE
+
+        val root = rootInActiveWindow ?: return ""
+        val allNodes = mutableListOf<AccessibilityNodeInfo>()
+        collectAllNodes(root, allNodes)
+
+        val texts = allNodes.mapNotNull { node ->
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            val cy = r.centerY()
+            if (cy <= topY || cy >= bottomY) return@mapNotNull null
+            val t = node.text?.toString()?.trim()
+            if (!t.isNullOrEmpty()) return@mapNotNull t
+            val d = node.contentDescription?.toString()?.trim()
+            if (!d.isNullOrEmpty()) return@mapNotNull d
+            null
+        }.distinct()
+
+        return texts.joinToString(" | ")
     }
-    
-    // Если не нашли контейнер, используем ограниченный сбор (глубина 3 вместо 5)
-    cardRoot = btn.parent
-    depth = 0
-    val texts = mutableSetOf<String>()
-    while (cardRoot != null && depth < 3) {
-        texts.addAll(collectAllTexts(cardRoot))
-        cardRoot = cardRoot.parent
-        depth++
-    }
-    return texts.joinToString(" | ")
-}
     private fun clickEditInPopupMenu(attempt: Int) {
         if (!isRunning) return
         val allRoots = getAllWindowRoots()
