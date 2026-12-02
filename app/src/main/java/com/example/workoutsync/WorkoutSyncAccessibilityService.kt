@@ -1201,16 +1201,44 @@ private fun tapSaveButton() {
 }
 
     private fun collectCardTextAroundButton(btn: AccessibilityNodeInfo): String {
-        var cardRoot: AccessibilityNodeInfo? = btn.parent
-        var depth = 0
-        val texts = mutableSetOf<String>()
-        while (cardRoot != null && depth < 5) {
-            texts.addAll(collectAllTexts(cardRoot))
-            cardRoot = cardRoot.parent
-            depth++
+    // Находим контейнер карточки - это родитель, который содержит btnMore и имеет разумные размеры
+    var cardRoot: AccessibilityNodeInfo? = btn.parent
+    var depth = 0
+    val dm = resources.displayMetrics
+    
+    // Поднимаемся по родителям, пока не найдём контейнер карточки
+    while (cardRoot != null && depth < 8) {
+        val rect = Rect()
+        cardRoot.getBoundsInScreen(rect)
+        
+        // Контейнер карточки должен быть примерно шириной экрана и высотой от 100 до 500
+        val isCardContainer = rect.width() > dm.widthPixels * 0.8 && 
+                              rect.height() in 100..500 &&
+                              cardRoot.className?.toString()?.let { 
+                                  it.contains("FrameLayout") || it.contains("LinearLayout") || it.contains("RelativeLayout")
+                              } == true
+        
+        if (isCardContainer) {
+            // Нашли контейнер карточки, собираем текст только из него
+            val texts = collectAllTexts(cardRoot)
+            return texts.joinToString(" | ")
         }
-        return texts.joinToString(" | ")
+        
+        cardRoot = cardRoot.parent
+        depth++
     }
+    
+    // Если не нашли контейнер, используем ограниченный сбор (глубина 3 вместо 5)
+    cardRoot = btn.parent
+    depth = 0
+    val texts = mutableSetOf<String>()
+    while (cardRoot != null && depth < 3) {
+        texts.addAll(collectAllTexts(cardRoot))
+        cardRoot = cardRoot.parent
+        depth++
+    }
+    return texts.joinToString(" | ")
+}
 
     private fun clickEditInPopupMenu(attempt: Int) {
         if (!isRunning) return
